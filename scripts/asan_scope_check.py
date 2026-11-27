@@ -229,8 +229,17 @@ def main():
 
     bench_src = code(source('bench_cases'))
     third = [case for case, _e, unreachable in bench.CASES if unreachable]
-    check('exactly two rows carry a third column at all',
-          third == ['control', 'boot-service-after-exit'], f'{third}')
+    check('exactly three rows carry a third column at all',
+          third == ['control', 'boot-service-after-exit', 'global-buffer-overflow'],
+          f'{third}')
+    # Not "is there a reason" but "does the reason name the mechanism". A row parked as
+    # unreachable with a vague note is how a measured defect becomes folklore: this one
+    # was poisoned at registration, zero at the access, and cleared by exactly one
+    # writer, and the row has to carry that or re-deriving it costs another six builds.
+    gap = dict((case, u) for case, _e, u in bench.CASES if u)['global-buffer-overflow']
+    check('and the globals gap names what erases the redzone',
+          'CoreAddRange' in gap,
+          f'{gap!r} -- say the writer, not just that it fails')
     check('and the control rule runs before the one that reads it',
           before(bench_src, "case == 'control' or case.endswith('-control')",
                  'if unreachable:'),

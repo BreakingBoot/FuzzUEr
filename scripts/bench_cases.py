@@ -64,7 +64,29 @@ CASES = [
     # report path maps to this string. So this row is expected to pass on a build that
     # was never configured for it; a FAIL means the registration path is dead, which is
     # worth knowing and is what nothing measured until now.
-    ('global-buffer-overflow',  'global-buffer-overflow',    None),
+    #
+    # UNREACHABLE, and measured rather than assumed. Every static precondition for this
+    # class is satisfied -- globals instrumentation is on, __asan_register_globals runs,
+    # the redzone is emitted (nm gives mGlobalRecord size 0x40 for a 32-byte
+    # declaration), PoisonGlobalRedZone's math is right and FastPoisonShadow's bounds
+    # guard passes. The redzone IS written: dumped at registration it reads
+    # 00,00,00,00,F9,F9,F9,F9.
+    #
+    # It does not survive. Dumped again immediately before the access it reads all
+    # zero, and with the watch address shared through ASAN_INFO so every image can see
+    # it, exactly one writer touches it: DxeCore CoreAddRange+0x55f calling
+    # UnpoisonPages over a 0x12B000 extent. CoreAddRange runs for every memory-map
+    # insertion including CoreConvertPages' type conversions over live memory, and a
+    # global's redzone is written exactly once at module init and never rewritten --
+    # unlike heap and stack redzones, which the allocator and compiler-emitted frame
+    # code re-poison continuously, which is why those classes pass and this one cannot.
+    #
+    # So the class is not detectable in this phase until shadow lifetime is fixed, and
+    # the fix is a design change: re-register globals after a conversion, or exclude
+    # loaded-image ranges. Narrowing the extent was done and is kept (31 MB to 1.2 MB);
+    # gating the call on EfiConventionalMemory was tried and boots nothing at all.
+    ('global-buffer-overflow',  'global-buffer-overflow',
+     'the redzone is erased by CoreAddRange before any access can reach it'),
     ('double-free',             'double-free',               None),
     ('size-overflow',           'asan',                      None),
     # The SMM classes. These are not protocol calls: SanBenchDrive raises a software SMI
