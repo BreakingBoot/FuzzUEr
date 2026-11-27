@@ -45,6 +45,25 @@ jobs:
           # belongs to another repository. Filing findings at that repository because
           # FuzzUEr's CI ran is not something a smoke test should do.
           open-issues: false
+          # ------------------------------------------------------------------
+          # EXPERIMENT, this branch only: does the firmware boot with
+          # use-after-scope instrumentation on?
+          #
+          # Scope is one module, and measuring that first is the point. The knob
+          # is a no-op wherever -mllvm -asan-stack=0 is passed -- verified at the
+          # object level on clang 15.0.7, byte-identical at -O0, -O1 and -O2 with
+          # and without -fsanitize-address-use-after-scope -- and that flag is
+          # passed at every site in OvmfPkgX64.dsc except the per-module opt-ins.
+          # SanBenchDxe is the only module with stack instrumentation on, so it is
+          # the only module this changes, and bench: true is what puts it in the
+          # image. Without it the build is byte-identical to a normal one and the
+          # boot proves nothing at all.
+          #
+          # Clang 15 has use-after-scope ON by default, so the TRUE arm is the
+          # same as passing neither flag and the shipped -fno- form is the active
+          # suppressor.
+          bench: true
+          extra-defines: ASAN_USE_AFTER_SCOPE=TRUE
 
       - name: The action reported what it should
         shell: bash
