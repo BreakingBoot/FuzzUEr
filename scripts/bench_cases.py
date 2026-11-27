@@ -56,6 +56,15 @@ CASES = [
     # WITHOUT -mllvm -asan-stack=0 -- and every other case here passes either way, so a
     # green board without this row says nothing about the stack at all.
     ('stack-buffer-overflow',   'asan',                      None),
+    # Names the class, because a bare 'asan' expectation here would be satisfied by the
+    # stack case's report and the two are the only rows whose verdicts depend on which
+    # redzone writer ran. Globals instrumentation is on by default -- nothing in
+    # SAN_FLAGS passes -mllvm -asan-globals=0 -- and __asan_register_globals ->
+    # register_global -> PoisonGlobalRedZone writes kAsanGlobalRedzoneMagic, which every
+    # report path maps to this string. So this row is expected to pass on a build that
+    # was never configured for it; a FAIL means the registration path is dead, which is
+    # worth knowing and is what nothing measured until now.
+    ('global-buffer-overflow',  'global-buffer-overflow',    None),
     ('double-free',             'double-free',               None),
     ('size-overflow',           'asan',                      None),
     # The SMM classes. These are not protocol calls: SanBenchDrive raises a software SMI
@@ -70,6 +79,12 @@ CASES = [
     # worse: the firmware raises reports from inside SMRAM for other reasons, so "any
     # sanitizer line after the marker" is not evidence about THIS class.
     ('smm-control',             None,                        None),
+    # The callout arm. Scores the region check, which until now existed only in
+    # AsanMemoryLibRepStr's CopyMem interceptors -- a library the SMM sections do not
+    # resolve -- so no SMI handler's own code had ever been region-checked and this class
+    # read as absent when it was merely unreachable. The check now sits on AsanLib's
+    # access path, which every instrumented module links, SMM included.
+    ('smm-callout',             'foreign-region',            None),
     ('smm-pool-overflow',       'heap-buffer-overflow',      None),
     ('smm-pool-use-after-free', 'heap-use-after-free',       None),
     ('smm-page-use-after-free', 'heap-use-after-free',       None),

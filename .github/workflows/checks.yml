@@ -335,6 +335,15 @@ jobs:
         shell: bash
         run: python3 scripts/asan_scope_check.py
 
+      # Two of the three classes here were already detectable and merely unmeasured, so
+      # the load-bearing assertions are the negative ones: no -mllvm -asan-globals=0
+      # anywhere (one flag deletes a class with no diagnostic), and no SMM section
+      # mapping AsanMemoryLibRepStr (one line took a campaign from 282995 iterations to
+      # 66). Neither would show up in a build log.
+      - name: The globals, use-after-scope and SMM callout classes stay wired
+        shell: bash
+        run: python3 scripts/detection_classes_check.py
+
       - name: An SMM report is attributed from its own ip
         shell: bash
         run: python3 scripts/smm_attribution_check.py

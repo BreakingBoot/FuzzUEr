@@ -220,11 +220,11 @@ def main():
 
     print('the board scores the same classes in both configurations')
     names = [case for case, _e, _u in bench.CASES]
-    check('the benchmark names 18 classes', len(names) == 18, f'{len(names)}')
+    check('the benchmark names 20 classes', len(names) == 20, f'{len(names)}')
     check('each of them once', len(set(names)) == len(names),
           f'{sorted(n for n in set(names) if names.count(n) > 1)}')
     smm_rows = [row for row in bench.CASES if row[0].startswith('smm-')]
-    check('five of them are SMM classes', len(smm_rows) == 5,
+    check('six of them are SMM classes', len(smm_rows) == 6,
           f'{[r[0] for r in smm_rows]}')
 
     bench_src = code(source('bench_cases'))
@@ -249,21 +249,21 @@ def main():
 
     dxe_detected, dxe_scored, dxe_exempt = bench.tally(board('NO SMM'), bench.CASES)
     smm_detected, smm_scored, smm_exempt = bench.tally(board('PASS'), bench.CASES)
-    check('a DXE-only board scores 11 of 11',
-          (dxe_detected, dxe_scored) == (11, 11), f'{dxe_detected} of {dxe_scored}')
-    check('an SMM board scores 16 of 16',
-          (smm_detected, smm_scored) == (16, 16), f'{smm_detected} of {smm_scored}')
-    check('the two denominators differ by exactly the five SMM rows',
-          smm_scored - dxe_scored == 5 == len(smm_rows),
+    check('a DXE-only board scores 12 of 12',
+          (dxe_detected, dxe_scored) == (12, 12), f'{dxe_detected} of {dxe_scored}')
+    check('an SMM board scores 18 of 18',
+          (smm_detected, smm_scored) == (18, 18), f'{smm_detected} of {smm_scored}')
+    check('the two denominators differ by exactly the six SMM rows',
+          smm_scored - dxe_scored == 6 == len(smm_rows),
           f'{smm_scored} - {dxe_scored}')
-    check('and the names that leave are exactly those five',
+    check('and the names that leave are exactly those six',
           sorted(set(dxe_exempt) - set(smm_exempt)) == sorted(r[0] for r in smm_rows),
           f'{sorted(set(dxe_exempt) - set(smm_exempt))}')
     check('the classes exempt in BOTH are only the recorded two',
           sorted(smm_exempt) == sorted(EXEMPT_EVERYWHERE), f'{sorted(smm_exempt)}')
     silent_smm = board('PASS', {smm_rows[0][0]: dict(verdict='MISS')})
-    check('an SMM row that ran and stayed silent keeps the denominator at 16',
-          bench.tally(silent_smm, bench.CASES)[:2] == (15, 16),
+    check('an SMM row that ran and stayed silent keeps the denominator at 18',
+          bench.tally(silent_smm, bench.CASES)[:2] == (17, 18),
           f'{bench.tally(silent_smm, bench.CASES)[:2]} -- exempting a MISS is how a '
           f'board hides the one result these rows exist to catch')
     check('NO SMM is an exemption and MISS is not',
