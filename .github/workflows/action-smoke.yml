@@ -78,7 +78,10 @@ jobs:
           #
           # Clang 15 has use-after-scope ON by default, so the TRUE arm equals
           # passing neither flag, and the shipped -fno- form is what suppresses it.
-          extra-defines: ASAN_USE_AFTER_SCOPE=TRUE
+          # CONTROL: the knob line is deliberately absent here. Everything else --
+          # the tree, the detection-class changes, the out: path -- is identical to
+          # ci-use-after-scope, so a green run here attributes that branch's report
+          # storm to the knob and nothing else.
 
       - name: The action reported what it should
         shell: bash
