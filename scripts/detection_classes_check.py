@@ -251,17 +251,24 @@ def main():
     check('the conversion path unpoisons exactly once',
           convert.count('UnpoisonPages') == 1,
           f'{convert.count("UnpoisonPages")} -- a second call is a second policy')
-    check('and only for pages leaving EfiConventionalMemory',
-          re.search(r'if\s*\(\s*ChangingType\s*&&\s*\(\s*MemType\s*!=\s*'
-                    r'EfiConventionalMemory\s*\)\s*\)\s*\{\s*'
-                    r'UnpoisonPages\s*\(', convert) is not None,
-          'that condition IS the fix. Allocation is the only conversion whose shadow '
-          'must be cleared, because the range still carries the free magic. The two it '
-          'excludes are allocated -> free, where both callers re-poison the range '
-          'immediately afterwards, and attribute-only changes, which run over live '
-          'memory. Inverting it to == EfiConventionalMemory was measured and boots '
-          'nothing: every fresh allocation keeps its free magic and the first write to '
-          'it reports a use-after-free')
+    check('and only when the TYPE changes, never for an attribute change',
+          re.search(r'if\s*\(\s*ChangingType\s*\)\s*\{\s*UnpoisonPages\s*\(',
+                    convert) is not None,
+          'that condition IS the fix, and both halves of it were measured. Narrower, '
+          'gated to the allocation direction with MemType != EfiConventionalMemory, the '
+          'CONTROL row fails: DEBUG_CLEAR_MEMORY SetMems every range converted BACK to '
+          'EfiConventionalMemory, those pages are usually an unloaded image, and its '
+          'globals are still registered in the shadow (run 46154940365, six reports). '
+          'Wider, dropped altogether or run on an attribute change too, the '
+          'global-buffer-overflow row fails: CoreUpdateMemoryAttributes runs over live '
+          'loaded images and a global redzone is written once and never rewritten')
+    check('and before the writers, not after them',
+          0 < convert.index('UnpoisonPages') < convert.index('DEBUG_CLEAR_MEMORY')
+          and convert.index('UnpoisonPages') < convert.index('CoreAddRange'),
+          'DEBUG_CLEAR_MEMORY writes the range being freed and CoreAddRange SetMems the '
+          'page at address 0; unpoisoning after either is unpoisoning after the report. '
+          'Ahead of both also covers the freed-page-guard path, which skips CoreAddRange '
+          'and still clears the memory')
     check('and over the sub-range the loop is converting, not the whole request',
           'UnpoisonPages (Start, EFI_SIZE_TO_PAGES (RangeEnd - Start + 1))' in convert,
           'CoreConvertPagesEx walks one memory-map descriptor per iteration; End would '
