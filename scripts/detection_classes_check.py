@@ -6,12 +6,22 @@ collaborator ran on the Simics QSP board. Two of them needed no new detection ma
 at all -- the capability was already in the tree and nothing exercised it -- and saying
 which is which is the point of this file.
 
-  global-buffer-overflow   Already worked. clang instruments globals unless passed
-                           -mllvm -asan-globals=0, nothing in SAN_FLAGS passes it,
+  global-buffer-overflow   Statically complete from the first day and still a MISS,
+                           which is the whole lesson: clang instruments globals unless
+                           passed -mllvm -asan-globals=0, nothing in SAN_FLAGS passes it,
                            __asan_register_globals -> register_global ->
-                           PoisonGlobalRedZone writes kAsanGlobalRedzoneMagic, and all
-                           four report paths map that byte to this class name. The only
-                           thing missing was a case that reads past a global.
+                           PoisonGlobalRedZone writes kAsanGlobalRedzoneMagic, all four
+                           report paths map that byte to this class name -- and the
+                           redzone was still zero by the time the case read past it,
+                           because DxeCore's CoreAddRange unpoisoned every range it
+                           inserted into the memory map, including type and attribute
+                           conversions over live loaded images. Globals are the only
+                           class that cannot recover from that: their redzone is written
+                           once at module init, while heap and stack redzones are
+                           re-poisoned continuously. The unpoison now lives in
+                           CoreAddRange's three callers, gated to the one conversion
+                           that needs it, and the assertions below are what keeps it
+                           there.
 
   use-after-scope          Gated OFF by -fno-sanitize-address-use-after-scope, and the
                            recorded reason for leaving it off does not survive reading:
@@ -76,6 +86,70 @@ def nocomment(text):
     return re.sub(r'//[^\n]*', ' ', text)
 
 
+def c_function(text, name):
+    """The braces of one C function definition, comments stripped.
+
+    Needed because every assertion about the shadow hooks in Page.c is about WHICH
+    function a call sits in. Searching the file instead would be satisfied by the call in
+    the function next door, which is exactly the mistake being locked out: the unpoison
+    was in CoreAddRange and had to move to its callers, and a whole-file grep cannot see
+    the difference.
+    """
+    text = nocomment(text)
+    match = re.search(r'^' + re.escape(name) + r'\s*\([^;{]*?\)\s*\{', text, re.M | re.S)
+    if match is None:
+        return ''
+    depth, start = 0, match.end() - 1
+    for index in range(start, len(text)):
+        if text[index] == '{':
+            depth += 1
+        elif text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start:index + 1]
+    return ''
+
+
+def patch_hunks(patch_text, rel):
+    """One file's hunks from asan.patch, as (added_lines, post_image) pairs.
+
+    post_image is what the hunk says the file should look like at that point: its
+    context and added lines in order, markers stripped. Comparing THAT against the
+    fork is exact, where comparing the added lines one at a time is not -- an added
+    line can be word-for-word identical to a line somewhere else in the file, and
+    `MemType == EfiConventionalMemory` is, so a per-line membership test passes on a
+    patch whose condition has been inverted. Measured: that mutation went undetected.
+    """
+    hunks, inside, added, post = [], False, None, None
+    for line in patch_text.replace('\r\n', '\n').split('\n'):
+        if line.startswith('diff -Naur '):
+            if added is not None:
+                hunks.append((added, post))
+            inside, added, post = line.endswith('instrumented-edk2/' + rel), None, None
+            continue
+        if not inside:
+            continue
+        if line.startswith('--- ') or line.startswith('+++ '):
+            continue
+        if line.startswith('@@'):
+            if added is not None:
+                hunks.append((added, post))
+            added, post = [], []
+            continue
+        if added is None:
+            continue
+        if line.startswith('+'):
+            added.append(line[1:])
+            post.append(line[1:])
+        elif line.startswith(' ') or line == '':
+            post.append(line[1:] if line else '')
+        elif line.startswith('-'):
+            added.append(None)          # a deletion; the caller must notice
+    if added is not None:
+        hunks.append((added, post))
+    return hunks
+
+
 def main():
     bench_h = read(FORK, 'MdePkg/Include/Protocol/SanBench.h')
     memory_c = read(FORK, 'MdeModulePkg/Universal/SanBenchDxe/SanBenchMemory.c')
@@ -90,6 +164,8 @@ def main():
     fork_asan_c = read(FORK, 'MdeModulePkg/Library/AsanLib/Asan.c')
     fork_asan_h = read(FORK, 'MdeModulePkg/Include/Library/Asan.h')
     helper = read(FORK, 'MdePkg/Library/AsanMemoryLibRepStr/AsanHelper.c')
+    page_c = read(FORK, 'MdeModulePkg/Core/Dxe/Mem/Page.c')
+    patch = read(ROOT, 'uefi_asan/asan.patch')
 
     missing = [n for n, t in (('SanBench.h', bench_h), ('SanBenchMemory.c', memory_c),
                               ('SanBenchDrive.c', drive_c), ('SanBenchSmm.c', smm_c),
@@ -146,6 +222,86 @@ def main():
           'asan-globals=0' not in plat and 'asan-globals=0' not in inc,
           'one flag in one BuildOptions line deletes this class with no build diagnostic '
           'and no change to any other row')
+
+    print('\nand nothing erases the redzone after registration')
+    page = c_function(page_c, 'CoreAddRange')
+    convert = c_function(page_c, 'CoreConvertPagesEx')
+    promote = c_function(page_c, 'PromoteMemoryResource')
+    describe = c_function(page_c, 'CoreAddMemoryDescriptor')
+    check('Page.c parses into the four functions these assertions are about',
+          all((page, convert, promote, describe)),
+          f'CoreAddRange={len(page)} CoreConvertPagesEx={len(convert)} '
+          f'PromoteMemoryResource={len(promote)} CoreAddMemoryDescriptor={len(describe)}')
+    # The one that matters. CoreAddRange is reached from three callers and can tell none
+    # of them apart: it sees only the new type, and for an attribute change it sees the
+    # type of whatever is ALREADY there. So any shadow write here runs for conversions
+    # over live memory, and the only class that cannot survive that is this one.
+    check('CoreAddRange touches no shadow at all',
+          'UnpoisonPages' not in page and 'PoisonPages' not in page,
+          'a call here runs for every memory-map insertion, including the attribute '
+          'changes CoreUpdateMemoryAttributes makes over loaded images -- which is how '
+          "this class came to MISS with every static precondition satisfied")
+    check('and it keeps no copy of the range for one',
+          'AddedStart' not in page and 'AddedEnd' not in page,
+          'those locals existed only to narrow the extent of the call that used to be '
+          'here; if they are back, so is the call')
+    # Narrowing the extent was the FIRST fix and is now structural rather than defended:
+    # a caller can only name the range it asked for, because the merge that widens Start
+    # and End happens inside CoreAddRange and its callers never see the result.
+    check('the conversion path unpoisons exactly once',
+          convert.count('UnpoisonPages') == 1,
+          f'{convert.count("UnpoisonPages")} -- a second call is a second policy')
+    check('and only for pages leaving EfiConventionalMemory',
+          re.search(r'if\s*\(\s*ChangingType\s*&&\s*\(\s*MemType\s*!=\s*'
+                    r'EfiConventionalMemory\s*\)\s*\)\s*\{\s*'
+                    r'UnpoisonPages\s*\(', convert) is not None,
+          'that condition IS the fix. Allocation is the only conversion whose shadow '
+          'must be cleared, because the range still carries the free magic. The two it '
+          'excludes are allocated -> free, where both callers re-poison the range '
+          'immediately afterwards, and attribute-only changes, which run over live '
+          'memory. Inverting it to == EfiConventionalMemory was measured and boots '
+          'nothing: every fresh allocation keeps its free magic and the first write to '
+          'it reports a use-after-free')
+    check('and over the sub-range the loop is converting, not the whole request',
+          'UnpoisonPages (Start, EFI_SIZE_TO_PAGES (RangeEnd - Start + 1))' in convert,
+          'CoreConvertPagesEx walks one memory-map descriptor per iteration; End would '
+          'unpoison past the descriptor it just split')
+    # The two callers that are genuinely adding memory still have to clear it, or
+    # everything allocated out of them reports against whatever PEI left in the shadow.
+    check('the two callers adding NEW memory still unpoison it',
+          promote.count('UnpoisonPages') == 2 and describe.count('UnpoisonPages') == 1,
+          f'promote={promote.count("UnpoisonPages")} (one per CoreAddRange: the GCD '
+          f'promotion and the guarded-free-page promotion) '
+          f'describe={describe.count("UnpoisonPages")}')
+    check('and the free paths still poison, so there is a use-after-free to find',
+          c_function(page_c, 'CoreInternalFreePages').count('PoisonPages') == 1
+          and c_function(page_c, 'CoreFreePoolPages').count('PoisonPages') == 1,
+          'the allocation-only gate above is correct BECAUSE these re-poison; drop them '
+          'and freed pages keep the shadow of whatever was last in them')
+
+    print('\nand the port carries it, which is where the first extent fix died')
+    hunks = patch_hunks(patch, 'MdeModulePkg/Core/Dxe/Mem/Page.c')
+    added = [line for a, _p in hunks for line in a]
+    check('asan.patch has hunks for the DXE core Page.c',
+          len(hunks) >= 7 and len(added) > 20,
+          f'{len(hunks)} hunk(s), {len(added)} added line(s) -- this is the only route '
+          f'the hooks take to any edk2 version other than the fork')
+    check('and it only adds to that file, which is what makes the next check exact',
+          None not in added,
+          'a deletion means the fork is no longer the patch applied to pristine '
+          'upstream, so comparing post-images is the wrong invariant and this check '
+          'needs rewriting rather than relaxing')
+    # The extent fix lived in the fork for a week and never reached asan.patch, so every
+    # tree instrumented by apply_asan.py kept blanking 31 MB per AddRange. Nothing said
+    # so, because the fork is what CI builds and nothing compares the two.
+    page_raw = page_c.replace('\r\n', '\n')
+    adrift = [i for i, (_a, post) in enumerate(hunks)
+              if '\n'.join(post).rstrip() not in page_raw]
+    check('and every hunk matches the fork line for line, so the two cannot drift',
+          not adrift,
+          f'hunk(s) {adrift} do not appear in the fork as written -- the fork is what '
+          f'CI builds and the patch is what every other version gets'
+          if adrift else '')
 
     # -------------------------------------------------------- use-after-scope
     print('\nuse-after-scope: a knob, because the recorded negative measured the prints')
