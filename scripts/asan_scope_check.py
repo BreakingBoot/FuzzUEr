@@ -229,17 +229,19 @@ def main():
 
     bench_src = code(source('bench_cases'))
     third = [case for case, _e, unreachable in bench.CASES if unreachable]
-    check('exactly three rows carry a third column at all',
-          third == ['control', 'boot-service-after-exit', 'global-buffer-overflow'],
+    check('exactly two rows carry a third column at all',
+          third == ['control', 'boot-service-after-exit'],
           f'{third}')
-    # Not "is there a reason" but "does the reason name the mechanism". A row parked as
-    # unreachable with a vague note is how a measured defect becomes folklore: this one
-    # was poisoned at registration, zero at the access, and cleared by exactly one
-    # writer, and the row has to carry that or re-deriving it costs another six builds.
-    gap = dict((case, u) for case, _e, u in bench.CASES if u)['global-buffer-overflow']
-    check('and the globals gap names what erases the redzone',
-          'CoreAddRange' in gap,
-          f'{gap!r} -- say the writer, not just that it fails')
+    # global-buffer-overflow used to be a third of this list. It was parked there while
+    # CoreAddRange erased the redzone before any access could reach it; the unpoison has
+    # since moved to CoreAddRange's callers and the row is scored again. Parking a row is
+    # how a measured defect becomes folklore, so the bar for adding one back is a
+    # mechanism named in the column and a check that the mechanism is still true --
+    # detection_classes_check.py holds that one for this class.
+    check('and the globals row is scored, not parked',
+          'global-buffer-overflow' not in third,
+          'the class is the measurement of the CoreAddRange fix; exempting it would '
+          'make the fix unfalsifiable')
     check('and the control rule runs before the one that reads it',
           before(bench_src, "case == 'control' or case.endswith('-control')",
                  'if unreachable:'),
