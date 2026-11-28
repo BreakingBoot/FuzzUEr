@@ -35,6 +35,13 @@ jobs:
       # The tree under test is this repository's own edk2 fork, which is already here as a
       # submodule. A caller would point `source` at their checkout; the action cannot tell
       # the difference, which is the point.
+      # EXPERIMENT branch only: keep the results outside RUNNER_TEMP so the
+      # "Drop the run's scratch" step below cannot take them.
+      - id: where
+        name: Where to keep the results
+        shell: bash
+        run: echo "out=$HOME/fuzzuer-addrange/$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
       - id: fuzz
         uses: ./
         with:
@@ -45,6 +52,7 @@ jobs:
           # belongs to another repository. Filing findings at that repository because
           # FuzzUEr's CI ran is not something a smoke test should do.
           open-issues: false
+          out: ${{ steps.where.outputs.out }}
 
       - name: The action reported what it should
         shell: bash
