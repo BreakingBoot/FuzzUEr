@@ -275,11 +275,26 @@ def main():
           'unpoison past the descriptor it just split')
     # The two callers that are genuinely adding memory still have to clear it, or
     # everything allocated out of them reports against whatever PEI left in the shadow.
-    check('the two callers adding NEW memory still unpoison it',
-          promote.count('UnpoisonPages') == 2 and describe.count('UnpoisonPages') == 1,
-          f'promote={promote.count("UnpoisonPages")} (one per CoreAddRange: the GCD '
-          f'promotion and the guarded-free-page promotion) '
-          f'describe={describe.count("UnpoisonPages")}')
+    check('the caller that adds memory the map already owns still unpoisons it',
+          describe.count('UnpoisonPages') == 1,
+          f'{describe.count("UnpoisonPages")} -- CoreAddMemoryDescriptor describes '
+          f'non-conventional ranges from the memory-allocation HOBs, which are already '
+          f'owned and so are never cleared by an allocation later, and it is the only '
+          f'thing that clears what PEI left in the shadow')
+    # PromoteMemoryResource is the one caller with NO hook, and that is load-bearing
+    # twice over. It only ever adds EfiConventionalMemory -- memory becoming free, whose
+    # shadow the allocation conversion clears before anyone can touch it -- so a hook
+    # there is dead work. And every hook is an edit the PORT has to carry to the edk2
+    # versions we do not fork: upstream wrapped this function's
+    # CoreGetMemorySpaceDescriptor call in an if (!EFI_ERROR (...)) between the port base
+    # and edk2-stable202608, our edit landed in the same region, and apply_asan.py's
+    # `git apply --3way` left a conflict its resolver would not take. Run 46523533661
+    # stopped at "conflicts REMAINING 1" and never built the firmware.
+    check('and PromoteMemoryResource has no hook, which the port cannot carry',
+          'UnpoisonPages' not in promote and 'PoisonPages' not in promote,
+          'upstream keeps editing that function, so an edit of ours there conflicts on '
+          'every release that moved; the pages are free anyway and the allocation '
+          'conversion clears them')
     check('and the free paths still poison, so there is a use-after-free to find',
           c_function(page_c, 'CoreInternalFreePages').count('PoisonPages') == 1
           and c_function(page_c, 'CoreFreePoolPages').count('PoisonPages') == 1,
@@ -289,10 +304,26 @@ def main():
     print('\nand the port carries it, which is where the first extent fix died')
     hunks = patch_hunks(patch, 'MdeModulePkg/Core/Dxe/Mem/Page.c')
     added = [line for a, _p in hunks for line in a]
+    # Counted by HOOK, not by hunk. A hunk count is a magic number that has to be edited
+    # every time a comment moves; what has to hold is that the patch carries every shadow
+    # call the fork has, because the patch is the only route those calls take to any edk2
+    # version we do not fork.
+    def hooks(text):
+        stripped = nocomment(text)
+        return (len(re.findall(r'\bUnpoisonPages\s*\(', stripped)),
+                len(re.findall(r'\bPoisonPages\s*\(', stripped)))
+
     check('asan.patch has hunks for the DXE core Page.c',
-          len(hunks) >= 7 and len(added) > 20,
+          len(hunks) >= 5 and len(added) > 20,
           f'{len(hunks)} hunk(s), {len(added)} added line(s) -- this is the only route '
           f'the hooks take to any edk2 version other than the fork')
+    check('and it adds exactly the shadow calls the fork has, no more and no fewer',
+          hooks('\n'.join(l for l in added if l)) == hooks(page_c) == (2, 2),
+          f'patch={hooks(chr(10).join(l for l in added if l))} fork={hooks(page_c)} '
+          f'-- expected 2 UnpoisonPages (CoreAddMemoryDescriptor, CoreConvertPagesEx) '
+          f'and 2 PoisonPages (CoreInternalFreePages, CoreFreePoolPages); a hook in the '
+          f'fork and not the patch is the drift that shipped the extent fix to nobody '
+          f'for a week')
     check('and it only adds to that file, which is what makes the next check exact',
           None not in added,
           'a deletion means the fork is no longer the patch applied to pristine '
