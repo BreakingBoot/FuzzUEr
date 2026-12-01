@@ -519,16 +519,16 @@ def main():
           re.search(r"DVSH_OWN_CODE_EXEMPT = \{'dvsh-double-free'\}", bench) is not None,
           'an unattributed row credits the class to whichever image happened to report')
     # Exactly, not at least. The header above DVSH_CASES states the split in words
-    # ("Seventeen rows are scored ... the other thirty-three"), and a >= bound let the
-    # prose say fifteen and thirty-five while the board said seventeen and thirty-three.
+    # ("Sixteen rows are scored ... the other thirty-four"), and a >= bound let the prose
+    # say fifteen and thirty-five while the board said seventeen and thirty-three.
     # Nobody reads a row tuple to find out how big the board is; they read that sentence,
     # and then quote it. Pinning the number is what keeps the two from drifting again.
-    check('seventeen rows are scored, as the header says', len(scored) == 17,
+    check('sixteen rows are scored, as the header says', len(scored) == 16,
           'a board of nothing but parked rows is not a measurement, and a header that '
           'disagrees with the board is the number that gets quoted')
     words = re.search(r'# (\w+) rows are scored', bench)
     check('and the header says it in words too',
-          words is not None and words.group(1) == 'Seventeen',
+          words is not None and words.group(1) == 'Sixteen',
           'the prose is the version that leaves this file')
 
     # The handler must not link the asserting pool wrapper. Its SMM FreePool ends in

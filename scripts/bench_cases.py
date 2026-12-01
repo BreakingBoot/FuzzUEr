@@ -119,13 +119,13 @@ BANNER = 'our UBSan reporters print through "ASAN MEMORY ACCESS check fail", the
 # in CASES: SanBenchSmm shares our blind spots by construction, and two of its rows
 # currently report from the SAME ip.
 #
-# Seventeen rows are scored and they are the ones our own benchmark cannot state at all:
+# Sixteen rows are scored and they are the ones our own benchmark cannot state at all:
 # the heap, stack and global grids crossed with read, write and over, under -- one byte
 # past a 16-byte object, which is the only magnitude a sanitizer and nothing else can
 # see. Every scored row but one is attributed to DvshSmm's own published image range, a
 # stricter rule than CASES applies to itself, where only three of six SMM rows are.
 #
-# The other thirty-three carry a reason instead of a verdict, and each reason is a
+# The other thirty-four carry a reason instead of a verdict, and each reason is a
 # statement about this runtime rather than about DVSH. None of them is "we did not get
 # to it": a parked row that cannot say what is missing should be scored MISS instead.
 DVSH_CASES = [
@@ -170,12 +170,6 @@ DVSH_CASES = [
     ('dvsh-use-after-return', 'use-after-return',   None),
     # Expected to MISS with ASAN_USE_AFTER_SCOPE at its FALSE default.
     ('dvsh-use-after-scope',  'use-after-scope',    None),
-    # The callout, SCORED and expected to MISS. Ours passes the equivalent row because
-    # SanBenchSmm READS a foreign address and the region check sits on AsanLib's
-    # load/store path; DVSH CALLS through a stashed Boot Services pointer instead, and a
-    # call is not an instrumented access. Two shapes of the same class, we detect one,
-    # and nothing in this tree said so before this row.
-    ('dvsh-smm-callout',      'foreign-region',     None),
     # --- parked, with the reason ------------------------------------------------------
     ('dvsh-raw-read-mem',   None, 'CopyMem in an SMM image resolves to the uninstrumented BaseMemoryLibRepStr; mapping the Asan instance into SMM is a closed experiment, 66 iterations against 282995'),
     ('dvsh-raw-write-mem',  None, 'CopyMem in an SMM image resolves to the uninstrumented BaseMemoryLibRepStr; mapping the Asan instance into SMM is a closed experiment, 66 iterations against 282995'),
@@ -185,6 +179,29 @@ DVSH_CASES = [
                                   'under another name'),
     ('dvsh-corrupted-function-pointer', None,
      'an indirect call to 0 faults inside the SMI, and a fault there takes the guest'),
+    # Ours PASSES the row of this name and DVSH's cannot, because they are two different
+    # classes wearing it. SanBenchSmm READS a foreign address, and the region check sits
+    # on AsanLib's load/store path, so FWSAN reports it. DVSH CALLS
+    # mDvshBootServices->Stall instead -- SMM executing DXE code, not SMM touching DXE
+    # data -- and PcdCpuSmmCodeAccessCheckEnable defaults TRUE with no override in
+    # OvmfPkgX64.dsc, so the CPU will not fetch an instruction outside SMRAM at all.
+    #
+    # It was scored and expected to MISS until two runs measured the same thing to the
+    # byte: #PF with ExceptionData 0x11 -- I:1 P:1, an instruction fetch on a PRESENT
+    # page, which is the NX refusal and not a bad pointer -- at RIP 0x7EDDCB99, outside
+    # SMRAM and outside DvshSmm's published image, on runs 46710055869 and 46730224418.
+    #
+    # So it is parked, on the line this column already draws. The four stack rows stay
+    # SCORED because DVSH_SMM_STACK can go and prove them; this one cannot pass under any
+    # build configuration here. Reporting it would need the CALLER's indirect call
+    # instrumented -- CFI, a different sanitizer -- because by the time anything in the
+    # callee could run, the SMI is already dead. The hardware blocks this one harder than
+    # a sanitizer would, which is a better outcome than a report and still a MISS on a
+    # board that only counts reports.
+    ('dvsh-smm-callout', None,
+     'SMM executing outside SMRAM, not reading outside it: the CPU refuses the '
+     'instruction fetch (#PF, ExceptionData 0x11, I:1 P:1) before any instrumentation '
+     'runs, so detecting it needs the caller\'s indirect call instrumented, not ASan'),
     ('dvsh-uninitialized-read', None,
      'no uninitialised-memory detector exists in this runtime -- a different sanitizer, '
      'not an ASan gap'),
