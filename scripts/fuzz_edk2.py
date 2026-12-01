@@ -1146,6 +1146,15 @@ def main():
                              'the protocols. Implies --smm: the handlers answer an SMM core, '
                              'and without SMM_REQUIRE=TRUE the firmware has none at all, so '
                              'the campaign would spend its budget proving that')
+    parser.add_argument('--dvsh', action='store_true',
+                        help='also score the vendored DVSH board after the gating one, '
+                             'into bench_dvsh.log. REPORT ONLY: it never fails the '
+                             'stage, because several of its rows are expected to miss '
+                             'and that is the point of having them -- SMM stack '
+                             'coverage, use-after-return, the call shape of a callout. '
+                             'A board whose purpose is to show what we do not detect '
+                             'cannot also be the regression gate. Implies --smm; 50 '
+                             'extra boots, so roughly another 40 minutes.')
     parser.add_argument('--smm', action='store_true',
                         help='build with SMM_REQUIRE=TRUE, which is what puts an SMM core '
                              'and its handlers in the image. Without it the firmware has no '
@@ -1290,6 +1299,13 @@ def main():
     if args.smi and not args.smm:
         args.smm = True
         print('--smi implies --smm; building with SMM_REQUIRE=TRUE')
+    # Same reasoning, one layer down: every DVSH row is an SMI, so a DVSH board on a
+    # firmware with no SMM core is 50 boots of "not attempted" -- exempt, green, and
+    # measuring nothing. Turn it on rather than let the combination look like it was
+    # tried, which is the failure the smm-* rows spent weeks in.
+    if args.dvsh and not args.smm:
+        args.smm = True
+        print('--dvsh implies --smm; building with SMM_REQUIRE=TRUE')
     # The dxe timing is an SMI construction: firness.py only passes the timing to the
     # generator on the --smi path, and the depex it emits is floored on
     # gEfiSmmCommunicationProtocolGuid. Asked for without --smi it would build a
@@ -2127,6 +2143,33 @@ def main():
                     timeout=2400)
         bench_text = scored.stdout + scored.stderr
         open(os.path.join(out, 'bench_cases.log'), 'w').write(bench_text)
+
+        # The vendored DVSH board, reported and deliberately not graded. Everything above
+        # this line is a regression gate: a shortfall fails the stage. These fifty rows
+        # cannot be read that way, because seventeen of them are scored and seven are
+        # expected to MISS right now -- the four SMM stack rows, use-after-return,
+        # use-after-scope and the callout's call shape. Those misses are the measurement.
+        # Grading them here would either fail every run or, worse, invite someone to park
+        # the rows until it passed.
+        #
+        # A separate docker run rather than one board with two tallies, for the same
+        # reason: nothing in the gating path should be able to see these verdicts at all.
+        if args.dvsh:
+            dvsh = sh(['docker', 'run', '--rm', '-v', f'{REPO}:/repo:ro',
+                       '-v', f'{probe}:/fw:ro', '-v', f'{os.path.abspath(out)}:/out',
+                       '--entrypoint', 'bash', args.base_image, '-lc',
+                       'python3 /repo/scripts/bench_cases.py --code /fw/OVMF_CODE.fd '
+                       '--vars /fw/OVMF_VARS.fd --app /fw/SanBenchDrive.efi '
+                       '--out /out/bench_dvsh --roms /workspace/qemu_fw --jobs 2 '
+                       '--dvsh --case ' + ' --case '.join(
+                           c[0] for c in bench_cases.DVSH_CASES)
+                       + (' --smm' if args.smm else '')],
+                      timeout=6000)
+            open(os.path.join(out, 'bench_dvsh.log'), 'w').write(dvsh.stdout + dvsh.stderr)
+            line = [l for l in (dvsh.stdout + dvsh.stderr).splitlines()
+                    if 'scorable classes detected' in l]
+            detail += ' -- DVSH board: %s' % (line[0].strip() if line
+                                              else 'reached no verdict, see bench_dvsh.log')
         verdict = [l for l in bench_text.splitlines() if 'scorable classes detected' in l]
         if not verdict:
             return WARN, detail + ' -- the benchmark reached no verdict, see bench_cases.log'

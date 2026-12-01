@@ -80,6 +80,12 @@ inputs:
                   protocols. Implies smm, since the handlers need an SMM core to answer'
     required: false
     default: 'false'
+  dvsh:
+    description: 'Also score the vendored DVSH board into bench_dvsh.log. Report only --
+                  it never fails the run, because several of its rows are expected to
+                  miss and those misses are the measurement. Implies smm; adds 50 boots'
+    required: false
+    default: 'false'
   standalone-mm:
     description: 'With smm, use the StandaloneMM model rather than PiSmmCore. Inert on a
                   tree whose DSC has no StandaloneMM components'
@@ -418,6 +424,7 @@ runs:
         IN_QUALIFY: ${{ inputs.qualify-only }}
         IN_TRIAGE_ONLY: ${{ inputs.triage-only }}
         IN_SMM: ${{ inputs.smm }}
+        IN_DVSH: ${{ inputs.dvsh }}
         IN_SMI: ${{ inputs.smi }}
         IN_STANDALONE_MM: ${{ inputs.standalone-mm }}
         IN_PORT_FROM: ${{ inputs.port-from }}
@@ -566,6 +573,7 @@ runs:
         # degrade into a run that triages an empty directory and reports zero findings.
         [ "${IN_TRIAGE_ONLY:-}" = 'true' ] && set -- "$@" --triage-only
         [ "${IN_SMM:-}" = 'true' ]     && set -- "$@" --smm
+        [ "${IN_DVSH:-}" = 'true' ]    && set -- "$@" --dvsh
         [ "${IN_SMI:-}" = 'true' ]     && set -- "$@" --smi
         [ "${IN_STANDALONE_MM:-}" = 'true' ] && set -- "$@" --standalone-mm
         [ "${IN_BENCH:-}" = 'true' ]   && set -- "$@" --bench
