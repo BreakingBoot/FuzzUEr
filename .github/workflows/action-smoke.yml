@@ -45,6 +45,10 @@ jobs:
           # belongs to another repository. Filing findings at that repository because
           # FuzzUEr's CI ran is not something a smoke test should do.
           open-issues: false
+          # ci-dvsh only, never main: the first measurement of the vendored DVSH board.
+          smm: true
+          dvsh: true
+          out: $HOME/fuzzuer-dvsh/${{ github.run_id }}
 
       - name: The action reported what it should
         shell: bash
@@ -116,6 +120,7 @@ jobs:
             ${{ steps.fuzz.outputs.results }}/bugs.json
             ${{ steps.fuzz.outputs.results }}/presence.csv
             ${{ steps.fuzz.outputs.results }}/bench_cases.log
+            ${{ steps.fuzz.outputs.results }}/bench_dvsh.log
             ${{ steps.fuzz.outputs.results }}/*.log
             ${{ steps.fuzz.outputs.results }}/campaigns/*/crashes.csv
             ${{ steps.fuzz.outputs.results }}/campaigns/*/log.json
