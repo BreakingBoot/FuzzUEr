@@ -56,6 +56,22 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def dvsh_board():
+    """DVSH_CASES as the board itself defines it.
+
+    Imported rather than parsed. Every other assertion in this file reads source text,
+    which is right for "the DSC has both arms" -- but a ROW COUNT asked of a regex is
+    how the vacuous one below went unnoticed, and the board is plain data in a plain
+    module with nothing to run at import.
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import bench_cases
+    return bench_cases.DVSH_CASES
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FORK = os.path.join(ROOT, 'eval_source', 'edk2')
 
@@ -491,12 +507,29 @@ def main():
     # Every scored DVSH row is attributed to DvshSmm, which is stricter than CASES is
     # with itself. The double free is the one exception and it is the same exception
     # smm-double-free takes: the allocator reports it and carries no ip.
-    scored = re.findall(r"^\s*\('(dvsh-[a-z0-9-]+)',\s*(?!None)", bench, re.M)
+    # Counted from the imported board, not matched out of the source. The regex that
+    # used to stand here -- ('dvsh-...',\s*(?!None) -- matched all fifty rows, because
+    # \s* can consume nothing and the lookahead then only has to see a space. So the
+    # ">= 15" below it was vacuous from the day it was written: a board where every
+    # single row had been parked would still have passed it. A parked row is defined by
+    # its THIRD element, which is the one a reader of DVSH_CASES sees as the reason
+    # column, so count that.
+    scored = [row[0] for row in dvsh_board() if row[2] is None]
     check('the attribution exemption list is exactly the double free',
           re.search(r"DVSH_OWN_CODE_EXEMPT = \{'dvsh-double-free'\}", bench) is not None,
           'an unattributed row credits the class to whichever image happened to report')
-    check('and something is actually scored', len(scored) >= 15,
-          'a board of nothing but parked rows is not a measurement')
+    # Exactly, not at least. The header above DVSH_CASES states the split in words
+    # ("Seventeen rows are scored ... the other thirty-three"), and a >= bound let the
+    # prose say fifteen and thirty-five while the board said seventeen and thirty-three.
+    # Nobody reads a row tuple to find out how big the board is; they read that sentence,
+    # and then quote it. Pinning the number is what keeps the two from drifting again.
+    check('seventeen rows are scored, as the header says', len(scored) == 17,
+          'a board of nothing but parked rows is not a measurement, and a header that '
+          'disagrees with the board is the number that gets quoted')
+    words = re.search(r'# (\w+) rows are scored', bench)
+    check('and the header says it in words too',
+          words is not None and words.group(1) == 'Seventeen',
+          'the prose is the version that leaves this file')
 
     # The handler must not link the asserting pool wrapper. Its SMM FreePool ends in
     # ASSERT_EFI_ERROR, DVSH frees twice on purpose, and a CpuDeadLoop inside an SMI
@@ -549,6 +582,24 @@ def main():
           and re.search(r'!ifdef \$\(SAN_BENCH\)(?:(?!!endif).)*DvshSmm\.inf',
                         read('eval_source/edk2/OvmfPkg/OvmfPkgX64.fdf'), re.S) is not None,
           'fifty deliberate bugs must not be reachable in a build that did not ask')
+
+    # Report-only has to survive the board overrunning, not just the board disagreeing.
+    # `sh` is subprocess.run, so its timeout raises, and the first DVSH run overran: the
+    # fifty boots want about eighty minutes on top of the build and the gating board.
+    # Unguarded, that raise leaves the detects stage -- so the one thing the pipeline
+    # promises about these rows, that they cannot fail a gate, was false exactly when it
+    # mattered. Checked against the source because there is no cheap way to run it.
+    pipeline = read('scripts/fuzz_edk2.py')
+    dvsh_block = re.search(r'if args\.dvsh:(?:(?!\n        verdict =).)*', pipeline, re.S)
+    check('the DVSH board cannot raise out of the detects stage',
+          dvsh_block is not None
+          and 'try:' in dvsh_block.group(0)
+          and 'except subprocess.TimeoutExpired' in dvsh_block.group(0)
+          and 'except Exception' in dvsh_block.group(0),
+          'a timeout here fails the stage these rows are explicitly not allowed to gate')
+    check('and a truncated board still says how many rows it measured',
+          dvsh_block is not None and 'dvsh_rows_written' in dvsh_block.group(0),
+          '"reached no verdict" reads as "nothing ran"; the first run measured 42 of 50')
 
     print('\nthe two AsanLib copies agree, so the port ships what was tested')
     check('Asan.c is byte-identical across fork and submodule',

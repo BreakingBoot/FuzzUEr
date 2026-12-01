@@ -205,6 +205,42 @@ def sh(cmd, cwd=None, timeout=None, env=None):
                           capture_output=True, text=True, timeout=timeout)
 
 
+def partial_output(expired):
+    """What a timed-out subprocess managed to say before it was killed.
+
+    TimeoutExpired carries stdout and stderr, but not as `run` returns them: whether
+    they arrive as str or bytes depends on how the call was made, and either can be
+    None. Decoding defensively here keeps the caller from having to, and keeps a
+    truncated board's measured rows readable instead of discarded.
+    """
+    parts = []
+    for stream in (expired.stdout, expired.stderr):
+        if not stream:
+            continue
+        if isinstance(stream, bytes):
+            stream = stream.decode('utf-8', errors='replace')
+        parts.append(stream)
+    return ''.join(parts)
+
+
+def dvsh_rows_written(out):
+    """The DVSH rows that produced a log, whether or not the board reached a verdict.
+
+    bench_cases.py writes one directory per row as it goes, so this counts what was
+    actually measured. The distinction matters: the first DVSH run was killed by the
+    job timeout with no verdict line at all, and reporting that as "no verdict" alone
+    would have hidden that forty-two of the fifty rows had already been scored.
+    """
+    root = os.path.join(out, 'bench_dvsh')
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    return sorted(n for n in names
+                  if os.path.isfile(os.path.join(root, n, 'serial.log'))
+                  and os.path.getsize(os.path.join(root, n, 'serial.log')) > 0)
+
+
 def submodules_off_commit(tree):
     """Submodule paths whose checkout is NOT the commit the superproject records.
 
@@ -2155,21 +2191,47 @@ def main():
         # A separate docker run rather than one board with two tallies, for the same
         # reason: nothing in the gating path should be able to see these verdicts at all.
         if args.dvsh:
-            dvsh = sh(['docker', 'run', '--rm', '-v', f'{REPO}:/repo:ro',
-                       '-v', f'{probe}:/fw:ro', '-v', f'{os.path.abspath(out)}:/out',
-                       '--entrypoint', 'bash', args.base_image, '-lc',
-                       'python3 /repo/scripts/bench_cases.py --code /fw/OVMF_CODE.fd '
-                       '--vars /fw/OVMF_VARS.fd --app /fw/SanBenchDrive.efi '
-                       '--out /out/bench_dvsh --roms /workspace/qemu_fw --jobs 2 '
-                       '--dvsh --case ' + ' --case '.join(
-                           c[0] for c in bench_cases.DVSH_CASES)
-                       + (' --smm' if args.smm else '')],
-                      timeout=6000)
-            open(os.path.join(out, 'bench_dvsh.log'), 'w').write(dvsh.stdout + dvsh.stderr)
-            line = [l for l in (dvsh.stdout + dvsh.stderr).splitlines()
+            # Fifty boots, and the first run of it overran the job rather than the
+            # timeout: ten minutes of build, twenty of the gating board, then eighty here.
+            # `sh` is subprocess.run, so a timeout RAISES -- and an unhandled raise here
+            # propagates out of the detects stage and fails it, which is exactly what the
+            # comment above promises cannot happen. Report-only has to mean report-only
+            # when the board overruns too, so everything below is inside the guard and the
+            # partial log is kept: TimeoutExpired carries the output produced so far, and
+            # on the run that found this it was 42 of the 50 rows.
+            text = ''
+            try:
+                dvsh = sh(['docker', 'run', '--rm', '-v', f'{REPO}:/repo:ro',
+                           '-v', f'{probe}:/fw:ro', '-v', f'{os.path.abspath(out)}:/out',
+                           '--entrypoint', 'bash', args.base_image, '-lc',
+                           'python3 /repo/scripts/bench_cases.py --code /fw/OVMF_CODE.fd '
+                           '--vars /fw/OVMF_VARS.fd --app /fw/SanBenchDrive.efi '
+                           '--out /out/bench_dvsh --roms /workspace/qemu_fw --jobs 2 '
+                           '--dvsh --case ' + ' --case '.join(
+                               c[0] for c in bench_cases.DVSH_CASES)
+                           + (' --smm' if args.smm else '')],
+                          timeout=6000)
+                text = dvsh.stdout + dvsh.stderr
+                note = None
+            except subprocess.TimeoutExpired as expired:
+                text = partial_output(expired)
+                note = 'ran out of its 6000s before the last row'
+            except Exception as other:                      # noqa: BLE001
+                note = '%s: %s' % (type(other).__name__, other)
+            open(os.path.join(out, 'bench_dvsh.log'), 'w').write(text)
+            line = [l for l in text.splitlines()
                     if 'scorable classes detected' in l]
-            detail += ' -- DVSH board: %s' % (line[0].strip() if line
-                                              else 'reached no verdict, see bench_dvsh.log')
+            if line:
+                detail += ' -- DVSH board: %s' % line[0].strip()
+            else:
+                # Name the per-row directories that DID get written. A board killed
+                # part-way still measured everything before the kill, and "no verdict"
+                # alone reads as "nothing ran" -- it was 42 rows, not none.
+                ran = len(dvsh_rows_written(out))
+                detail += (' -- DVSH board: no verdict (%s), %d of %d rows written, '
+                           'see bench_dvsh.log'
+                           % (note or 'reached no verdict', ran,
+                              len(bench_cases.DVSH_CASES)))
         verdict = [l for l in bench_text.splitlines() if 'scorable classes detected' in l]
         if not verdict:
             return WARN, detail + ' -- the benchmark reached no verdict, see bench_cases.log'

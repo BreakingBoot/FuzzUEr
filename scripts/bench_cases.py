@@ -119,13 +119,13 @@ BANNER = 'our UBSan reporters print through "ASAN MEMORY ACCESS check fail", the
 # in CASES: SanBenchSmm shares our blind spots by construction, and two of its rows
 # currently report from the SAME ip.
 #
-# Fifteen rows are scored and they are the ones our own benchmark cannot state at all:
+# Seventeen rows are scored and they are the ones our own benchmark cannot state at all:
 # the heap, stack and global grids crossed with read, write and over, under -- one byte
 # past a 16-byte object, which is the only magnitude a sanitizer and nothing else can
 # see. Every scored row but one is attributed to DvshSmm's own published image range, a
 # stricter rule than CASES applies to itself, where only three of six SMM rows are.
 #
-# The other thirty-five carry a reason instead of a verdict, and each reason is a
+# The other thirty-three carry a reason instead of a verdict, and each reason is a
 # statement about this runtime rather than about DVSH. None of them is "we did not get
 # to it": a parked row that cannot say what is missing should be scored MISS instead.
 DVSH_CASES = [
