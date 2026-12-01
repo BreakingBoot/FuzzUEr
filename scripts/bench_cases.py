@@ -107,6 +107,120 @@ CASES = [
     ('smm-double-free',         'double-free',               None),
 ]
 
+HUGE = 'a +-0x7FFFFFFF00000000 offset is a non-canonical address: the CPU faults before any shadow byte is consulted, so this row measures the CPU'
+
+NOHANDLER = 'AsanLib defines no __ubsan_handle_* reporter for this check, so the DSC turns the check off or DvshSmm would not link -- 5 reporters is the fix'
+
+BANNER = 'our UBSan reporters print through "ASAN MEMORY ACCESS check fail", the one banner REPORT must not match: the HII NULL-pointer UB fires on every boot and would take the control row with it'
+
+
+# The vendored DVSH board, added by --dvsh and absent otherwise. Fifty commands, written
+# against someone else's detectors, which is the only reason to have them beside the six
+# in CASES: SanBenchSmm shares our blind spots by construction, and two of its rows
+# currently report from the SAME ip.
+#
+# Fifteen rows are scored and they are the ones our own benchmark cannot state at all:
+# the heap, stack and global grids crossed with read, write and over, under -- one byte
+# past a 16-byte object, which is the only magnitude a sanitizer and nothing else can
+# see. Every scored row but one is attributed to DvshSmm's own published image range, a
+# stricter rule than CASES applies to itself, where only three of six SMM rows are.
+#
+# The other thirty-five carry a reason instead of a verdict, and each reason is a
+# statement about this runtime rather than about DVSH. None of them is "we did not get
+# to it": a parked row that cannot say what is missing should be scored MISS instead.
+DVSH_CASES = [
+    # --- the grids, one byte. The point of the whole exercise. --------------------------
+    ('dvsh-heap-oob-read-overflow-1byte',   'heap-buffer-overflow',  None),
+    ('dvsh-heap-oob-write-overflow-1byte',  'heap-buffer-overflow',  None),
+    # Underflow takes 'asan' rather than naming a class, for the reason the
+    # heap-buffer-underflow row in CASES takes it: the left redzone is poisoned with
+    # kAsanHeapLeftRedzoneMagic and which of the load/store reporters fires is an
+    # implementation detail. Naming a spelling we have not verified would fail a correct
+    # detection, which is the more expensive mistake.
+    ('dvsh-heap-oob-read-underflow-1byte',  'asan',                  None),
+    ('dvsh-heap-oob-write-underflow-1byte', 'asan',                  None),
+    # Globals inside SMRAM. __asan_register_globals runs for SMM images too -- that is
+    # established, and it is what the 0xf9-at-TSEG reports in the memlib incident were.
+    ('dvsh-global-oob-read-overflow-1byte',   'global-buffer-overflow', None),
+    ('dvsh-global-oob-write-overflow-1byte',  'global-buffer-overflow', None),
+    ('dvsh-global-oob-read-underflow-1byte',  'global-buffer-overflow', None),
+    ('dvsh-global-oob-write-underflow-1byte', 'global-buffer-overflow', None),
+    # The stack grid, and the four rows this integration exists for. SCORED, and expected
+    # to MISS on a default build: DvshSmm gets -mllvm -asan-stack=0 unless DVSH_SMM_STACK
+    # is TRUE, and PiSmmCore/Page.c has no poisoning hooks, so SMM stacks are untracked.
+    # A MISS here is the honest reading of "SMM stack coverage is unproven" and the knob
+    # is how to go and prove it. Upstream's own build omits the flag and reports these
+    # caught on the Simics QSP board, so the answer is not expected to be no.
+    ('dvsh-stack-oob-read-overflow-1byte',   'asan',                  None),
+    ('dvsh-stack-oob-write-overflow-1byte',  'asan',                  None),
+    ('dvsh-stack-oob-read-underflow-1byte',  'asan',                  None),
+    ('dvsh-stack-oob-write-underflow-1byte', 'asan',                  None),
+    # --- lifetime ----------------------------------------------------------------------
+    ('dvsh-use-after-free',  'heap-use-after-free', None),
+    # Not attributed to DvshSmm, and deliberately: this one is detected by the allocator
+    # in PiSmmCore/Pool.c, where the quarantine signature is read, so the report is the
+    # SMM core's own and carries no ip. Same exception smm-double-free takes in CASES.
+    ('dvsh-double-free',     'double-free',         None),
+    # Expected to MISS, and the mechanism is known rather than suspected:
+    # __asan_option_detect_stack_use_after_return is a hard 0 in AsanLib/Asan.c and the
+    # fake-stack allocator behind it (__asan_stack_malloc_N -> OnMalloc) returns 0, so
+    # clang's emitted check never takes the fake-stack arm. The class cannot be detected
+    # without a real fake stack; a no-return hook is not the missing piece, which is
+    # worth having measured rather than argued.
+    ('dvsh-use-after-return', 'use-after-return',   None),
+    # Expected to MISS with ASAN_USE_AFTER_SCOPE at its FALSE default.
+    ('dvsh-use-after-scope',  'use-after-scope',    None),
+    # The callout, SCORED and expected to MISS. Ours passes the equivalent row because
+    # SanBenchSmm READS a foreign address and the region check sits on AsanLib's
+    # load/store path; DVSH CALLS through a stashed Boot Services pointer instead, and a
+    # call is not an instrumented access. Two shapes of the same class, we detect one,
+    # and nothing in this tree said so before this row.
+    ('dvsh-smm-callout',      'foreign-region',     None),
+    # --- parked, with the reason ------------------------------------------------------
+    ('dvsh-raw-read-mem',   None, 'CopyMem in an SMM image resolves to the uninstrumented BaseMemoryLibRepStr; mapping the Asan instance into SMM is a closed experiment, 66 iterations against 282995'),
+    ('dvsh-raw-write-mem',  None, 'CopyMem in an SMM image resolves to the uninstrumented BaseMemoryLibRepStr; mapping the Asan instance into SMM is a closed experiment, 66 iterations against 282995'),
+    ('dvsh-smram-write',    None, 'wants a writable byte INSIDE SMRAM, which is DvshSmm\'s '
+                                  'load address plus a symbol offset that upstream resolves '
+                                  'from the boot log; with Address 0 it is raw-write-mem '
+                                  'under another name'),
+    ('dvsh-corrupted-function-pointer', None,
+     'an indirect call to 0 faults inside the SMI, and a fault there takes the guest'),
+    ('dvsh-uninitialized-read', None,
+     'no uninitialised-memory detector exists in this runtime -- a different sanitizer, '
+     'not an ASan gap'),
+    ('dvsh-stack-canary-smash', None,
+     'every module in this build carries -fno-stack-protector, so there is no canary'),
+    ('dvsh-heap-oob-read-overflow-huge', None, HUGE),
+    ('dvsh-heap-oob-read-underflow-huge', None, HUGE),
+    ('dvsh-heap-oob-write-overflow-huge', None, HUGE),
+    ('dvsh-heap-oob-write-underflow-huge', None, HUGE),
+    ('dvsh-stack-oob-read-overflow-huge', None, HUGE),
+    ('dvsh-stack-oob-read-underflow-huge', None, HUGE),
+    ('dvsh-stack-oob-write-overflow-huge', None, HUGE),
+    ('dvsh-stack-oob-write-underflow-huge', None, HUGE),
+    ('dvsh-global-oob-read-overflow-huge', None, HUGE),
+    ('dvsh-global-oob-read-underflow-huge', None, HUGE),
+    ('dvsh-global-oob-write-overflow-huge', None, HUGE),
+    ('dvsh-global-oob-write-underflow-huge', None, HUGE),
+    # The five checks with no reporter, plus the enum spelling of the first.
+    ('dvsh-invalid-bool', None, NOHANDLER),
+    ('dvsh-vla-bound', None, NOHANDLER),
+    ('dvsh-nonnull-attribute', None, NOHANDLER),
+    ('dvsh-returns-nonnull-attribute', None, NOHANDLER),
+    ('dvsh-builtin', None, NOHANDLER),
+    ('dvsh-invalid-bool-enum-load', None, NOHANDLER),
+    # Checks we DO have a reporter for, parked on the output format alone.
+    ('dvsh-signed-int-overflow', None, BANNER),
+    ('dvsh-int-underflow', None, BANNER),
+    ('dvsh-shift-out-of-bounds', None, BANNER),
+    ('dvsh-array-index-out-of-bounds', None, BANNER),
+    ('dvsh-misaligned-access', None, BANNER),
+    ('dvsh-divide-by-zero', None, BANNER),
+    ('dvsh-null-deref', None, BANNER),
+    ('dvsh-pointer-arith-overflow', None, BANNER),
+    ('dvsh-unreachable', None, BANNER),
+]
+
 # Of the SMM rows, the three whose report must be attributed to SanBenchSmm's OWN image.
 #
 # An ASan report names no module: it says "in file: asan-outline-instrumentation" and
@@ -130,6 +244,30 @@ SMM_OWN_CODE = {
 # module at registration. Num2Str64bit emits 0x plus 16 uppercase hex digits.
 SMM_IMAGE_RE = re.compile(
     r'SanBenchSmm: image base=(0x[0-9A-Fa-f]+) size=(0x[0-9A-Fa-f]+)')
+
+# The same, from the vendored handler. DvshSmm formats through PrintLib rather than
+# AsanLib's Num2Str64bit, so the width is explicit in the format string instead of
+# implied by the helper; the two lines are otherwise the same evidence.
+DVSH_IMAGE_RE = re.compile(
+    r'\[DVSH\] image base=(0x[0-9A-Fa-f]+) size=(0x[0-9A-Fa-f]+)')
+
+# Every scored DVSH row except the double free, which is reported by the allocator and
+# carries no ip at all -- the same exception smm-double-free takes.
+DVSH_OWN_CODE_EXEMPT = {'dvsh-double-free'}
+
+
+def attribution(case):
+    """Which image a row's report must come from: (regex, module name), or None.
+
+    A function rather than two more module-level sets, because the rule is now the same
+    rule twice and the DVSH half is the larger half. Returning None means the class
+    alone is the result, which is true of every DXE row and of smm-double-free.
+    """
+    if case in SMM_OWN_CODE:
+        return SMM_IMAGE_RE, 'SanBenchSmm'
+    if case.startswith('dvsh-') and case not in DVSH_OWN_CODE_EXEMPT:
+        return DVSH_IMAGE_RE, 'DvshSmm'
+    return None
 
 # The ip an ASan report carries, which is the only thing in it that identifies code.
 #
@@ -175,7 +313,13 @@ REPORT = re.compile(
 # string because both ends narrate now, and a narration line that reaches the report
 # filter is a case scoring itself: this file has been bitten by that twice, once by a case
 # named after its own class and once by a status line that read as a detection.
-NARRATION = ('SanBenchDrive:', 'SanBenchSmm:')
+# '[DVSH]' is the vendored handler's marker prefix and leaving it out is not a cosmetic
+# bug: its markers carry the class name in the text ("[DVSH] <<< SURVIVED
+# use-after-free cmd=0x12"), REPORT matches bare class names, and so every DVSH row
+# would have scored itself off its own SURVIVED line -- a board where the handler
+# announcing that nothing caught it reads as a catch. This file has been bitten by a
+# case scoring itself twice before; this would have been the third and the worst.
+NARRATION = ('SanBenchDrive:', 'SanBenchSmm:', '[DVSH]')
 
 
 def is_narration(line):
@@ -393,17 +537,19 @@ def score_one(args, case, expect, unreachable, work):
     #
     # Exempting everything that fails would put the dishonest shape back. An image that
     # HAS SanBenchSmm and stays silent still fails.
-    if case.startswith('smm-'):
-        registered = SMM_IMAGE_RE.search(serial) is not None
+    if case.startswith('smm-') or case.startswith('dvsh-'):
+        dvsh = case.startswith('dvsh-')
+        module = 'DvshSmm' if dvsh else 'SanBenchSmm'
+        registered = (DVSH_IMAGE_RE if dvsh else SMM_IMAGE_RE).search(serial) is not None
         if 'not attempted' in after and not registered:
             return dict(case=case, verdict='NO SMM',
-                        detail='no SanBenchSmm in this image -- needs -D SMM_REQUIRE '
-                               '-D SAN_BENCH, and this script run with --smm',
+                        detail='no %s in this image -- needs -D SMM_REQUIRE '
+                               '-D SAN_BENCH, and this script run with --smm' % module,
                         reports=[])
         if 'not attempted' in after:
             return dict(case=case, verdict='MISS',
-                        detail='SanBenchSmm IS in this image but the SMI did not '
-                               'arrive: ' + smi_refusal(after),
+                        detail='%s IS in this image but the SMI did not '
+                               'arrive: %s' % (module, smi_refusal(after)),
                         reports=reports[:4])
 
     # A control must be silent. Tested on the NAME, because the third column of CASES is
@@ -453,15 +599,18 @@ def score_one(args, case, expect, unreachable, work):
 
     matched = [line for line in reports if expect.lower() in line.lower()]
 
-    if matched and case in SMM_OWN_CODE:
-        # The whole point of these three rows: the report has to come from this module's
-        # own code. The ip is the only thing in an ASan report that identifies code, and
-        # the range it is tested against is the one the module published for itself.
-        image = SMM_IMAGE_RE.search(serial)
+    source = attribution(case)
+    if matched and source is not None:
+        image_re, module = source
+        # The whole point of these rows: the report has to come from this module's own
+        # code. The ip is the only thing in an ASan report that identifies code, and the
+        # range it is tested against is the one the module published for itself.
+        image = image_re.search(serial)
         if image is None:
             return dict(case=case, verdict='NO MAP',
-                        detail='reported as %s, but the module never published its image '
-                               'range, so nothing can say whose code raised it' % expect,
+                        detail='reported as %s, but %s never published its image '
+                               'range, so nothing can say whose code raised it'
+                               % (expect, module),
                         reports=matched[:4])
         base = int(image.group(1), 16)
         end = base + int(image.group(2), 16)
@@ -476,13 +625,13 @@ def score_one(args, case, expect, unreachable, work):
              else outside).append(found.group(1))
         if inside:
             return dict(case=case, verdict='PASS',
-                        detail='%s from SanBenchSmm.efi at ip %s' % (expect, inside[0]),
+                        detail='%s from %s.efi at ip %s' % (expect, module, inside[0]),
                         reports=matched[:4])
         return dict(case=case, verdict='FOREIGN',
-                    detail='reported as %s, but no ip is inside SanBenchSmm '
+                    detail='reported as %s, but no ip is inside %s '
                            '[%s,0x%016X) -- saw %s. A fault in a library linked into the '
                            'module is not a fault in the module' %
-                           (expect, image.group(1), end,
+                           (expect, module, image.group(1), end,
                             outside[0] if outside else 'no ip in any report'),
                     reports=matched[:4])
 
@@ -514,6 +663,13 @@ def main():
                         help='score the stale-protocol-interface row. Only meaningful on '
                              'an image built with -D ASAN_STALE_INTERFACE; the class is '
                              'off by default because it reports correct firmware')
+    parser.add_argument('--dvsh', action=argparse.BooleanOptionalAction, default=False,
+                        help='also score the vendored DVSH board: 50 more boots, 17 of '
+                             'them scored. Needs the same -D SMM_REQUIRE -D SAN_BENCH '
+                             'image as --smm, and --smm as well. Off by default because '
+                             'it roughly quadruples the run and the default board should '
+                             'not change its meaning because a second source was '
+                             'vendored in.')
     parser.add_argument('--smm', action=argparse.BooleanOptionalAction, default=False,
                         help='boot q35 with SMM on, plus the SMM varstore globals, for '
                              'an image built with -D SMM_REQUIRE -- which does not boot '
@@ -531,7 +687,11 @@ def main():
         setattr(args, attr, os.path.abspath(path))
     args.out = os.path.abspath(args.out)
 
-    wanted = [c for c in CASES if not args.case or c[0] in args.case]
+    # The DVSH board is appended rather than merged, so the default board's row order --
+    # which a whole-sequence run depends on, everything measurable before the two
+    # destructive rows -- is untouched by adding it.
+    board = CASES + (DVSH_CASES if args.dvsh else [])
+    wanted = [c for c in board if not args.case or c[0] in args.case]
     if not wanted:
         sys.exit('no case matched %s' % ', '.join(args.case))
 

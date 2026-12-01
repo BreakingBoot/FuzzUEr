@@ -443,6 +443,113 @@ def main():
           'the access-path check is an addition, not a replacement: CopyMem of a large '
           'extent is one call and would otherwise be checked a granule at a time')
 
+    print('\nthe vendored DVSH board measures DVSH and not itself')
+    dvsh_c = read('eval_source/edk2/MdeModulePkg/Universal/DvshSmm/DvshSmm.c')
+    dvsh_h = read('eval_source/edk2/MdeModulePkg/Include/Guid/DvshSmiCommunication.h')
+    drive_c = read('eval_source/edk2/MdeModulePkg/Application/SanBenchDrive/SanBenchDrive.c')
+    asan_inc = read('eval_source/edk2/MdeModulePkg/Include/Dsc/Asan.dsc.inc')
+
+    # The compatibility surface. Their gen_seeds.py packs the request as "<IIQQII" plus
+    # DVSH_MAX_DATA_BYTES, and writes one seed per command id read out of this very
+    # header. Reorder a field or resize Data and their seeds still apply cleanly and
+    # trigger different commands -- which is the one failure here that produces a full
+    # green board describing nothing.
+    check('the vendored request layout is still Command, Status, Address, Value, Size, '
+          'Index, Data',
+          re.search(r'typedef struct \{\s*UINT32\s+Command;\s*UINT32\s+Status;\s*'
+                    r'UINT64\s+Address;\s*UINT64\s+Value;\s*UINT32\s+Size;\s*'
+                    r'UINT32\s+Index;\s*UINT8\s+Data\[DVSH_MAX_DATA_BYTES\];\s*\}'
+                    r'\s*DVSH_SMI_REQUEST;', dvsh_h) is not None,
+          'upstream gen_seeds.py packs <IIQQII + 256 bytes against this declaration')
+    check('and Data is still 256 bytes',
+          re.search(r'#define DVSH_MAX_DATA_BYTES\s+256', dvsh_h) is not None)
+
+    # One set of commands, named in three places.
+    commands = {n for n, _ in re.findall(r'DvshCmd(\w+)\s*=\s*(0x[0-9A-Fa-f]+)', dvsh_h)
+                if not n.startswith('Reserved')}
+    drive_rows = re.findall(r'\{ "(dvsh-[a-z0-9-]+)",\s*DvshCmd(\w+),', drive_c)
+    check('the exerciser has a row for every command in the header',
+          {c for _, c in drive_rows} == commands,
+          'missing: %s' % sorted(commands - {c for _, c in drive_rows}))
+    bench = read('scripts/bench_cases.py')
+    board = re.findall(r"^\s*\('(dvsh-[a-z0-9-]+)',", bench, re.M)
+    check('and the scoreboard has a row for every row the exerciser can run',
+          set(board) == {n for n, _ in drive_rows},
+          'a command with no scoreboard row is a command nobody reads the result of')
+    check('with no duplicate names in it', len(board) == len(set(board)))
+
+    # The self-scoring guard. DVSH's markers carry the class name in their text and
+    # REPORT matches bare class names, so without the prefix every DVSH row scores
+    # itself off its own "SURVIVED use-after-free" line.
+    check("'[DVSH]' is in the narration filter",
+          re.search(r"NARRATION = \([^)]*'\[DVSH\]'", bench, re.S) is not None,
+          'the one bug here that turns the whole board green and means nothing')
+    check('and the handler really does print the class name in its markers',
+          'SURVIVED %a cmd=' in dvsh_c or 'SURVIVED " Name "' in dvsh_c,
+          'if upstream stops doing this the guard above is merely harmless')
+
+    # Every scored DVSH row is attributed to DvshSmm, which is stricter than CASES is
+    # with itself. The double free is the one exception and it is the same exception
+    # smm-double-free takes: the allocator reports it and carries no ip.
+    scored = re.findall(r"^\s*\('(dvsh-[a-z0-9-]+)',\s*(?!None)", bench, re.M)
+    check('the attribution exemption list is exactly the double free',
+          re.search(r"DVSH_OWN_CODE_EXEMPT = \{'dvsh-double-free'\}", bench) is not None,
+          'an unattributed row credits the class to whichever image happened to report')
+    check('and something is actually scored', len(scored) >= 15,
+          'a board of nothing but parked rows is not a measurement')
+
+    # The handler must not link the asserting pool wrapper. Its SMM FreePool ends in
+    # ASSERT_EFI_ERROR, DVSH frees twice on purpose, and a CpuDeadLoop inside an SMI
+    # takes the guest -- upstream escapes that by hooking CpuDeadLoop to signal TSFFS
+    # and we have no such escape.
+    dvsh_inf = read('eval_source/edk2/MdeModulePkg/Universal/DvshSmm/DvshSmm.inf')
+    # Over the section's ENTRIES, not the file: this INF explains at length why it does
+    # not list the library, and an earlier spelling of this check failed on its own
+    # explanation. nocomment() strips C comments; an INF comments with '#'.
+    lib_entries = [ln.strip() for ln in
+                   re.search(r'^\[LibraryClasses\](.*?)(?=^\[)', dvsh_inf, re.S | re.M)
+                   .group(1).splitlines()
+                   if ln.strip() and not ln.strip().startswith('#')]
+    check('DvshSmm does not link MemoryAllocationLib',
+          'MemoryAllocationLib' not in lib_entries,
+          "upstream's INF does list it; on this platform that hangs the double-free row")
+    check('and the vendored source calls gSmst for pool instead',
+          'gSmst->SmmAllocatePool' in dvsh_c and 'gSmst->SmmFreePool' in dvsh_c)
+    check('with no bare AllocatePool or FreePool left in it',
+          not re.search(r'(?<![A-Za-z_>])(?:Allocate|Free)Pool \(', nocomment(dvsh_c)))
+
+    # The five UBSan checks with no reporter. A missing one is a link failure, which is
+    # loud -- but the list going stale the other way silently turns off a check we could
+    # have scored.
+    reporters = set(re.findall(r'__ubsan_handle_([a-z0-9_]+)', asan_c))
+    for flag, symbol in [('bool', 'load_invalid_value'),
+                         ('nonnull-attribute', 'nonnull_arg'),
+                         ('returns-nonnull-attribute', 'nonnull_return_v1'),
+                         ('builtin', 'invalid_builtin'),
+                         ('vla-bound', 'vla_bound_not_positive')]:
+        check(f'{flag} is off because AsanLib has no __ubsan_handle_{symbol}',
+              symbol not in reporters and flag in asan_inc,
+              'write the reporter and take the flag out, in that order')
+    check('and builtin_unreachable, which we DO have, is not switched off with them',
+          'builtin_unreachable' in reporters
+          and not re.search(r'-fno-sanitize=[a-z,-]*\bunreachable\b', asan_inc),
+          'turning off a check we can report is a row lost for nothing')
+
+    # One knob per run. The stack arm is an open question, not a default.
+    check('DVSH_SMM_STACK defaults FALSE',
+          re.search(r'DEFINE DVSH_SMM_STACK = FALSE', asan_inc) is not None,
+          'the compiler writes frame redzones inline and this module runs on the SMM stack')
+    check('and the DSC has both arms of it',
+          plat.count('DVSH_NO_UBSAN_HANDLERS') == 2
+          and '"$(DVSH_SMM_STACK)" == "TRUE"' in plat,
+          'one arm means the knob does nothing in the other direction')
+    check('DvshSmm is behind SAN_BENCH in the DSC and the FDF',
+          re.search(r'!ifdef SAN_BENCH(?:(?!!endif).)*DvshSmm\.inf', plat, re.S)
+          is not None
+          and re.search(r'!ifdef \$\(SAN_BENCH\)(?:(?!!endif).)*DvshSmm\.inf',
+                        read('eval_source/edk2/OvmfPkg/OvmfPkgX64.fdf'), re.S) is not None,
+          'fifty deliberate bugs must not be reachable in a build that did not ask')
+
     print('\nthe two AsanLib copies agree, so the port ships what was tested')
     check('Asan.c is byte-identical across fork and submodule',
           asan_c == fork_asan_c if fork_asan_c else True,

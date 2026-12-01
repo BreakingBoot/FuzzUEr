@@ -507,10 +507,26 @@ def main():
           bool(stack_on), 'otherwise the stack-buffer-overflow row cannot score')
     check('the benchmark driver is one of them',
           any(m.endswith('/SanBenchDxe') for m in stack_on), f'{stack_on}')
-    check('none of them is an SMM module',
-          not any('SMM' in (module_type(FORK, m) or '').upper() for m in stack_on),
-          f'{[(m, module_type(FORK, m)) for m in stack_on]} -- an SMM stack lives in '
-          f'TSEG, and inline frame poisoning there writes shadow nothing maintains')
+    # The invariant is about what a build PRODUCES, not about what the DSC can express.
+    # DvshSmm is the one SMM module with a stack-instrumented arm, it is reachable only
+    # under -D SAN_BENCH, and the knob that selects it defaults FALSE -- so no shipping
+    # configuration and no default benchmark build has an instrumented SMM stack, which
+    # is what this row has always been protecting.
+    #
+    # It is named rather than allowed generically, and the default is asserted right
+    # here rather than trusted to the other check that also asserts it: an exception
+    # that can quietly become the default is not an exception.
+    smm_stack_on = sorted(m for m in stack_on
+                          if 'SMM' in (module_type(FORK, m) or '').upper())
+    check('the only SMM module with a stack-instrumented arm is the vendored DVSH one',
+          smm_stack_on in ([], ['MdeModulePkg/Universal/DvshSmm/DvshSmm']),
+          f'{[(m, module_type(FORK, m)) for m in smm_stack_on]} -- an SMM stack lives '
+          f'in TSEG, and inline frame poisoning there writes shadow nothing maintains')
+    check('and that arm is off unless asked for, so no default build has one',
+          not smm_stack_on or re.search(r'DEFINE DVSH_SMM_STACK = FALSE', inc)
+          is not None,
+          'the four DVSH stack rows are an open question; the default must be the '
+          'answer we already have')
     smm_header = ('[BuildOptions.common.EDKII.DXE_SMM_DRIVER, '
                   'BuildOptions.common.EDKII.SMM_CORE]')
     gate = flag_setting(plat, smm_header)
