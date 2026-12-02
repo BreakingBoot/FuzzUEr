@@ -2226,8 +2226,13 @@ def main():
             return False, said[0].split(']', 1)[-1].strip()[:110]
         detail = said[0].split('classes', 1)[-1].strip()[:90]
 
-        # AsanSelfTest covers five heap classes. The SanBench drivers cover eleven,
-        # including the four only a firmware-specific check can see, and until now the
+        # AsanSelfTest covers five heap classes. The SanBench drivers cover the rest of
+        # the board -- eighteen scorable rows with --smm and twelve without, since the six
+        # smm-* rows self-exempt on an image with no SMM core -- counted from CASES rather
+        # than written down here, because the last three numerals in this file's comments
+        # were all stale at once. bench_cases.expected_scored() is the denominator the
+        # grader below actually uses. That includes the rows only a firmware-specific check
+        # can see, and until now the
         # scoreboard that reads them -- scripts/bench_cases.py -- was run by hand and by
         # nothing else, which makes it the most capable ground truth here and the least
         # likely to be consulted. Run it on the same serial-reporting firmware this stage

@@ -802,37 +802,85 @@ whose members each hide a fault behind a condition an input has to satisfy, and
 | size-overflow | wrapped `Count * sizeof` | yes |
 | use-after-free | read through a released slot | yes |
 | double-free | release the same slot twice | yes |
+| stack-buffer-overflow | `CopyMem` past a 32-byte local | yes, and this is the only row that says whether stack instrumentation is on |
+| global-buffer-overflow | `CopyMem` past a 32-byte file-scope array | yes, off a redzone AsanLib writes once at module init |
 | foreign-pointer | dereference a region the driver does not own | yes (FWSAN) |
 | double-fetch | untrusted word read twice in one call | yes (FWSAN) |
-| stale-interface | read through an uninstalled interface | yes (FWSAN) |
 | variable-size-trusted | `GetVariable` reissued into a known-small buffer | yes (FWSAN) |
+| stale-interface | read through an uninstalled interface | exempt in CI -- see below |
 | boot-service-after-exit | a boot service called after ExitBootServices | not attemptable |
+
+`SanBenchSmm` is the same ground truth inside SMRAM, reached by a software SMI through
+`EFI_SMM_COMMUNICATION_PROTOCOL` instead of by a protocol call. It is a separate driver
+because every SMM finding on record before it came from an instrumented *library* linked
+into an SMM image, never from an SMM driver's own statements, and these rows are what tells
+those two apart:
+
+| class | what it is | detected |
+|---|---|---|
+| smm-pool-overflow | store past an `SmmAllocatePool` block, loop bound taken from the caller | yes |
+| smm-pool-use-after-free | read through a released SMM pool buffer | yes |
+| smm-page-use-after-free | read past `sizeof (FREE_PAGE_LIST)` into freed SMM pages | yes |
+| smm-double-free | `SmmFreePool` the same block twice | yes, by `PiSmmCore/Pool.c` recognising the quarantine signature, so the report is the core's and carries no ip |
+| smm-callout | volatile load from an address outside SMRAM | yes (FWSAN), from the region check on AsanLib's access path rather than a memory wrapper |
 
 Score it with one boot per class, which is the only way the two destructive cases do not
 take the rest of the run with them:
 
 ```bash
 python3 scripts/bench_cases.py --code OVMF_CODE.fd --vars OVMF_VARS.fd \
-    --app SanBenchDrive.efi --out cases --roms /workspace/qemu_fw
+    --app SanBenchDrive.efi --out cases --roms /workspace/qemu_fw --smm
 ```
 
-Eleven of eleven scorable classes are detected, measured rather than asserted --
-`results/bench-scoreboard.md` is the run. The twelfth, `boot-service-after-exit`, needs the
-runtime phase and an application under BDS is by definition before it, so it is reported
-"not scorable here" rather than counted as a miss: a benchmark that hides its own gaps is
-worth less than one that names them.
+`CASES` in `scripts/bench_cases.py` is the board, and it is the denominator as well as the
+score: twenty rows, eighteen of them scorable here, each detection measured rather than
+asserted. The six `smm-*` rows need an image built `-D SMM_REQUIRE` and this script run with
+`--smm`, which is also what gives it `q35,smm=on` and the SMM varstore globals an
+`SMM_REQUIRE` image will not boot without; without it those six come back exempt and the
+board reports **12 of 12**, listing them under "not scorable here". With it, **18 of 18**.
+The board for a given run is `bench_cases.log` in its output directory;
+`results/bench-scoreboard.md` records an earlier run of the smaller board, before the stack,
+globals and SMM rows existed.
 
-The eleven include a `control` case on correct code, which passes by staying **silent**. It
-is not in the table above because it is not a bug class, but it is the one that makes the
-other ten mean anything -- a runtime that reports on the control is reporting on everything,
-and ten detections would look identical. The remaining blind spot is stack memory: the build
-carries `-mllvm -asan-stack=0` because enabling stack instrumentation faults the boot in
-CpuDxe, so a stack overread of any shape is invisible.
+Two rows are exempt rather than counted as misses, because a benchmark that hides its own
+gaps is worth less than one that names them -- and a class the build was never configured to
+run must not sit in the denominator, where it would turn a green board into a false one.
+`boot-service-after-exit` needs the runtime phase and an application under BDS is by
+definition before it. `stale-interface` is off unless the firmware was built
+`-D ASAN_STALE_INTERFACE` and the script run with `--stale-interface`, neither of which any
+workflow passes: `UninstallProtocolInterface` unbinds a handle from an interface and says
+nothing about the storage, which stays the owner's to keep using, so a read after uninstall
+is not a defect. Measured, the class fired three times during an ordinary boot and took the
+`control` row to FAIL. It is still scored when asked for, because a campaign hunting a
+suspected stale-interface bug in one driver is reasonable and that row is what says whether
+the class still works.
 
-The `detects` stage scores all eleven on **every** run and fails the stage on a class that
-regressed. It did not always: the probe asked for these drivers only under `--bench`, which
-`action.yml` defaults to false and no workflow sets, so the most capable ground truth in the
-tree had never run in CI while three workflows uploaded a `bench_cases.log` nothing wrote.
+The eighteen include two `control` cases on correct code, one in DXE and one in SMM, which
+pass by staying **silent**. They are not in the tables above because they are not bug
+classes, but they are what makes the rest mean anything -- a runtime that reports on the
+control is reporting on everything, and sixteen detections would look identical. They are
+scored rather than exempt for the same reason: an earlier version exempted the DXE control by
+accident and 12 of 12 became 11 of 11, still n of n, still green, and no longer scoring the
+one row that proves the runtime is not crying wolf.
+
+Stack memory is no longer the blind spot it was. It is still off globally, and for a reason
+that is not going away: the compiler emits a frame's redzones inline and unconditionally,
+past AsanLib's `MEM_TO_SHADOW` range guard -- that guard covers the checks only -- so a
+module whose stack falls outside the mapped shadow corrupts whatever the shadow address
+lands on, and enabling it everywhere faults the boot in CpuDxe. It is enabled per module
+instead: in `OvmfPkgX64.dsc`, `SanBenchDxe` gets a bare `SAN_FLAGS == $(ASAN_SAN_FLAGS)`
+with no `-mllvm -asan-stack=0` after it, its stack being the DXE one in the low memory the
+shadow covers, and `stack-buffer-overflow` is a scored, passing row off that one module. The
+SMM stack is a different claim and still unmeasured: the DVSH board's four
+`dvsh-stack-*-1byte` rows are exactly that measurement and they MISS today, because
+`DvshSmm` carries the flag unless the build sets `-D DVSH_SMM_STACK=TRUE`, and
+`PiSmmCore/Page.c` has no poisoning hooks either.
+
+The `detects` stage scores the whole board on **every** run and fails the stage on a class
+that regressed. It did not always: the probe asked for these drivers only under `--bench`,
+which `action.yml` defaults to false and no workflow sets, so the most capable ground truth
+in the tree had never run in CI while three workflows uploaded a `bench_cases.log` nothing
+wrote.
 The probe now carries them unconditionally. That build replaces only the probe firmware, so
 it cannot put a positive control in front of the fuzzer.
 
@@ -840,6 +888,29 @@ it cannot put a positive control in front of the fuzzer.
 drivers into the image the fuzzer drives, so the benchmark's protocols are discovered and
 fuzzed like any other target. That is a different question from "does this build report",
 and it is still off by default.
+
+A second board is vendored beside this one and scored only under `--dvsh` (the action's
+`dvsh` input, which implies `smm`): `DVSH_CASES`, fifty commands written against someone
+else's detectors and reached the same way the `smm-*` rows are. The scored rows are the ones
+`CASES` cannot state at all -- the heap, stack and global grids crossed with read and write,
+overflow and underflow, one byte past a sixteen-byte object, which is the only magnitude a
+sanitizer and nothing else can see -- plus the lifetime classes. Which rows those are moves
+as a mechanism is established or ruled out, so `DVSH_CASES` is the list rather than a count
+written down here. The rest carry a stated mechanism instead of a verdict, and none of the
+mechanisms is "we did not get to it": `CopyMem` in an SMM image resolves to the
+uninstrumented `BaseMemoryLibRepStr`, a `+-0x7FFFFFFF00000000` offset is a non-canonical
+address the CPU faults on before any shadow byte is consulted,
+`PcdCpuSmmCodeAccessCheckEnable` has the CPU refuse the callout's instruction fetch before
+instrumentation runs at all, and five UBSan checks have no `__ubsan_handle_*` reporter in
+AsanLib -- a real gap in the runtime, stated as one rather than dropped.
+
+It is **report only** and cannot fail the stage, structurally rather than by convention: it
+runs as a separate `docker run` into `bench_dvsh.log`, whose verdicts nothing in the gating
+path reads. Several of its scored rows are expected to miss right now -- the four SMM stack
+rows above among them -- and those misses are the measurement, so grading them would either
+fail every run or invite someone to park the rows until it passed. It roughly quadruples the
+run at fifty boots, which is the other reason it is off by default: the default board should
+not change its meaning because a second source was vendored in.
 
 ## The firmware sanitizer
 
@@ -852,7 +923,10 @@ both, because the memory involved is perfectly valid:
 - **double fetch** -- a word read twice from memory something outside the firmware can still
   change between the two reads. Validate with one read, use another.
 - **stale interface** -- a read through a protocol interface after it has been uninstalled.
-  `FwSanDxe` hooks `UninstallProtocolInterface` and poisons the storage.
+  `FwSanDxe` hooks `UninstallProtocolInterface` and poisons the storage, but only under
+  `-D ASAN_STALE_INTERFACE` and off by default: unbinding a handle says nothing about the
+  storage, which stays the owner's to keep using, so the class reports correct firmware --
+  and cost the benchmark's `control` row a FAIL before it was gated.
 - **variable-size-trusted** -- `GetVariable` reissued into a destination already known to be
   too small.
 
@@ -872,15 +946,20 @@ Each of these asserts something a passing build does not:
 | script | what it asserts |
 |---|---|
 | `detect_check.py` | a deliberate error is still reported, and the correct case is not |
-| `bench_cases.py` | all eleven benchmark classes, one boot each |
+| `bench_cases.py` | every scorable class on the board, one boot each |
 | `harness_check.py` | every requested protocol member is generated and dispatchable |
 | `asan_sync_check.py` | the two copies of the sanitizer have not drifted |
 | `input_check.py` | the guest actually received the testcase, not just its length |
 | `protocol_presence.py` | which protocols the firmware installs, so absent ones are skipped |
 | `build_sweep.sh` | every harness links with the real toolchain |
 
-`verify_all.sh` runs the ones that do not need a campaign. `scripts/fuzz_edk2.py` gates on
-`detect_check`, the benchmark, the presence census and `input_check` as pipeline stages.
+`verify_all.sh` runs the ones that do not need a campaign. In `scripts/fuzz_edk2.py`,
+`detect_check` and the benchmark are the `detects` stage, and a shortfall in either fails it.
+The other two are not stages and do not gate: `protocol_presence.py` runs inside `fuzz` to
+drop protocols the firmware never installs, and a census that does not come back is simply
+not used, while `input_check` is imported there to say whether each campaign ever received a
+testcase -- one that did not downgrades the stage to **degraded** and names it, because its
+coverage and its findings are then functions of the input length alone.
 
 ## SMI fuzzing
 
