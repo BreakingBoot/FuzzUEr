@@ -25,12 +25,23 @@ permissions:
 jobs:
   smoke:
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 90
+    # ci-dvsh-stack only: 90 is right for the smoke test and wrong for this. Ten minutes of
+    # build, twenty of the gating board, eighty of the DVSH board's fifty boots -- the
+    # first attempt was killed at ninety with eight rows still to run and no verdict.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+
+      # A `with:` value reaches the action verbatim -- no shell sees it, so a literal
+      # "$HOME/..." became a directory NAMED $HOME inside the workspace and the artifact
+      # step uploaded nothing. Every other workflow here computes the path in a run block
+      # for exactly this reason; the first version of this one did not.
+      - id: where
+        shell: bash
+        run: echo "out=$HOME/fuzzuer-dvsh-stack/$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
       # The tree under test is this repository's own edk2 fork, which is already here as a
       # submodule. A caller would point `source` at their checkout; the action cannot tell
@@ -45,6 +56,17 @@ jobs:
           # belongs to another repository. Filing findings at that repository because
           # FuzzUEr's CI ran is not something a smoke test should do.
           open-issues: false
+          # ci-dvsh-stack only, never main: the DVSH board with SMM stack
+          # instrumentation ON for DvshSmm alone. Four of the six MISSes on the default
+          # board are the stack grid, and the row comment claims a knob can prove them --
+          # this is that knob being turned. The DSC guards the DEFINE with
+          # "!ifndef DVSH_SMM_STACK", so a -D on the command line wins; without that
+          # guard this input would be silently ignored and the run would re-measure the
+          # default build while looking like an experiment.
+          smm: true
+          dvsh: true
+          extra-defines: DVSH_SMM_STACK=TRUE
+          out: ${{ steps.where.outputs.out }}
 
       - name: The action reported what it should
         shell: bash
@@ -116,6 +138,7 @@ jobs:
             ${{ steps.fuzz.outputs.results }}/bugs.json
             ${{ steps.fuzz.outputs.results }}/presence.csv
             ${{ steps.fuzz.outputs.results }}/bench_cases.log
+            ${{ steps.fuzz.outputs.results }}/bench_dvsh.log
             ${{ steps.fuzz.outputs.results }}/*.log
             ${{ steps.fuzz.outputs.results }}/campaigns/*/crashes.csv
             ${{ steps.fuzz.outputs.results }}/campaigns/*/log.json
