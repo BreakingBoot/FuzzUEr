@@ -223,7 +223,7 @@ def partial_output(expired):
     return ''.join(parts)
 
 
-def dvsh_gate(out):
+def dvsh_gate(out, knobs):
     """(ok, why) for the DVSH board graded against scripts/dvsh_baseline.json.
 
     Fails ONLY on a scored row that used to be PASS and is not any more. The three other
@@ -237,6 +237,12 @@ def dvsh_gate(out):
                             turning out to be wrong is good news, not a regression.
       an unrecorded row     a scored row with no expectation at all. That is a WARN, not
                             a pass: adding a row must not buy a green gate on silence.
+      another build         the baseline describes ONE configuration. DVSH_SMM_STACK=TRUE
+                            takes the stack grid from 0 of 4 to 4 of 4, so grading a
+                            default run against a baseline recorded with that knob finds
+                            four regressions in a run where nothing regressed. The gate
+                            says so and reports instead -- the mismatch is the operator's
+                            to resolve, and it is not evidence either way.
     """
     try:
         import record_dvsh_baseline as recorder
@@ -252,6 +258,18 @@ def dvsh_gate(out):
         # Never the reason a run fails. The board it grades is report-only by design,
         # and a grader that cannot read its own inputs has not found a regression.
         return True, f'DVSH gate skipped: {type(exc).__name__}: {exc}'
+
+    # Before any row is compared: the baseline's build, against this run's. A gate that
+    # grades one configuration's board against another's expectations is not measuring
+    # the sanitizer, and the louder failure mode is the quiet one -- the gate's own
+    # message asks for a re-record when rows newly pass, so re-recording from a
+    # knob-enabled run is the obvious next step and would make every default run fail.
+    recorded = baseline.get('build_knobs')
+    if recorded is not None and recorded != knobs:
+        return True, ('DVSH gate: report-only, the baseline was recorded from a build '
+                      'with [%s] and this run built with [%s] -- re-record against this '
+                      'configuration, or grade it against one recorded from it'
+                      % (recorded or 'no extra knobs', knobs or 'no extra knobs'))
 
     regressions, improvements, unrecorded = recorder.compare(rows, baseline)
     if regressions:
@@ -2318,7 +2336,10 @@ def main():
                 # records the baseline, so the gate and the baseline cannot disagree
                 # about what a verdict is.
                 if args.test:
-                    ok, why = dvsh_gate(out)
+                    # Normalised the same way the recorder normalises the line it reads
+                    # out of pipeline.log: split on whitespace, join on one space.
+                    ok, why = dvsh_gate(
+                        out, ' '.join(f'{extra_defines}{extra_pcds}'.split()))
                     if not ok:
                         return False, f'{detail} -- {why}'
                     detail += f' -- {why}'

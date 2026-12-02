@@ -34,8 +34,14 @@ COMMENT = [
     'longer fails the stage, a row that newly passes is reported as an improvement and',
     'asks for this file to be updated, and a scored row missing from here is a WARN so',
     'that adding a row cannot quietly pass on no expectation at all.',
+    'build_knobs is the build this was recorded from. A board graded against another',
+    'configuration reports the difference as a regression, so the gate compares that',
+    'field first and goes report-only when it does not match.',
     'Regenerate with scripts/record_dvsh_baseline.py against a completed run.',
 ]
+
+
+KNOB_LINE = 'per-codebase build knobs:'
 
 
 class NoBoard(Exception):
@@ -47,6 +53,29 @@ class NoBoard(Exception):
     has no DVSH board" -- the ordinary case for every workflow that does not pass --dvsh
     -- into a killed pipeline. The CLI below is what converts this into an exit status.
     """
+
+
+def build_knobs_of(logdir):
+    """The --extra-defines/--extra-pcds this run built with, read from its own pipeline.log.
+
+    The board is configuration-dependent: DVSH_SMM_STACK=TRUE takes the stack grid from
+    0 of 4 to 4 of 4, so a baseline recorded with it and compared without it reports four
+    regressions and fails a run in which nothing regressed. Recorded here rather than
+    passed in, because this script is run by hand against a finished directory and a
+    configuration the operator has to remember to type is one they will get wrong.
+
+    Absent line, absent file -- both mean no extra knobs, which is what the default
+    pipeline prints (it only prints the line when there is something to print).
+    """
+    try:
+        text = io.open(os.path.join(logdir, 'pipeline.log'),
+                       encoding='utf-8', errors='replace').read()
+    except OSError:
+        return ''
+    for line in text.splitlines():
+        if line.startswith(KNOB_LINE):
+            return ' '.join(line[len(KNOB_LINE):].split())
+    return ''
 
 
 def score(logdir):
@@ -121,6 +150,7 @@ def main():
         '_comment': COMMENT,
         'recorded_from_run': args.run_id or os.path.basename(os.path.abspath(args.run)),
         'recorded_on': datetime.date.today().isoformat(),
+        'build_knobs': build_knobs_of(os.path.abspath(args.run)),
         'board_total': len(bench.DVSH_CASES),
         'scored': scored,
         'detected': detected,

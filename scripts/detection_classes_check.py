@@ -680,8 +680,19 @@ def main():
         check('and every row it records as PASS is one the board scores or parks',
               recorded_pass <= {row[0] for row in board},
               'a baseline row that is not on the board cannot be graded')
+        # The board is configuration-dependent, so a baseline with no configuration on it
+        # cannot be graded against safely. Measured: the same logs score 10 of 15 with no
+        # knobs and 14 of 15 with DVSH_SMM_STACK=TRUE, so a baseline recorded from the
+        # second and compared against the first finds four regressions in a run where
+        # nothing regressed -- and the gate's own improvement message asks for exactly
+        # that re-record.
+        check('it records the build it was recorded from',
+              'build_knobs' in base,
+              'without it the gate compares two configurations and calls the '
+              'difference a regression')
 
-    gate = re.search(r'def dvsh_gate\(out\):.*?\n(?=def )', pipeline_src, re.S)
+    gate = re.search(r'def dvsh_gate\(out, knobs\):.*?\n(?=def )',
+                     pipeline_src, re.S)
     check('the gate fails on a regression and nothing else',
           gate is not None and gate.group(0).count('return False') == 1
           and 'stopped being detected' in gate.group(0),
@@ -716,6 +727,16 @@ def main():
     check('an unrecorded scored row is reported rather than passed on silence',
           gate is not None and 'have no baseline entry' in gate.group(0),
           'adding a row must not buy a green gate')
+    check('a baseline from another build is report-only, not a verdict',
+          gate is not None and "baseline.get('build_knobs')" in gate.group(0)
+          and 'report-only' in gate.group(0),
+          'DVSH_SMM_STACK=TRUE moves four rows, so a cross-configuration compare '
+          'reports regressions that did not happen')
+    check('and the run passes its own build knobs to the gate',
+          re.search(r'dvsh_gate\(\s*out,\s*\x27 \x27\.join\('
+                    r'f\x27\{extra_defines\}\{extra_pcds\}\x27\.split\(\)\)',
+                    pipeline_src) is not None,
+          'a gate that cannot see the configuration cannot compare it')
 
     print('\nthe two AsanLib copies agree, so the port ships what was tested')
     check('Asan.c is byte-identical across fork and submodule',
