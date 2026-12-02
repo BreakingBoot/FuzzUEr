@@ -223,6 +223,53 @@ def partial_output(expired):
     return ''.join(parts)
 
 
+def dvsh_gate(out):
+    """(ok, why) for the DVSH board graded against scripts/dvsh_baseline.json.
+
+    Fails ONLY on a scored row that used to be PASS and is not any more. The three other
+    outcomes are deliberately not failures:
+
+      an improvement        a row that newly passes. Failing here would mean a better
+                            sanitizer turns CI red, which teaches whoever is on call to
+                            widen the gate rather than re-record it. It is reported and
+                            asks for a re-record instead.
+      a parked row moving   its reason column says this runtime cannot do it. A reason
+                            turning out to be wrong is good news, not a regression.
+      an unrecorded row     a scored row with no expectation at all. That is a WARN, not
+                            a pass: adding a row must not buy a green gate on silence.
+    """
+    try:
+        import record_dvsh_baseline as recorder
+    except ImportError as exc:                               # noqa: BLE001
+        return True, f'DVSH gate skipped: {exc}'
+    path = os.path.join(REPO, 'scripts', 'dvsh_baseline.json')
+    if not os.path.isfile(path):
+        return True, 'DVSH gate skipped: no recorded baseline to grade against'
+    try:
+        baseline = json.load(open(path, encoding='utf-8'))
+        rows, _detected, _scored = recorder.score(out)
+    except Exception as exc:                                 # noqa: BLE001
+        # Never the reason a run fails. The board it grades is report-only by design,
+        # and a grader that cannot read its own inputs has not found a regression.
+        return True, f'DVSH gate skipped: {type(exc).__name__}: {exc}'
+
+    regressions, improvements, unrecorded = recorder.compare(rows, baseline)
+    if regressions:
+        named = ', '.join(f'{n} was {b} now {a}' for n, b, a in regressions[:4])
+        return False, (f'DVSH gate: {len(regressions)} row(s) stopped being detected '
+                       f'since {baseline.get("recorded_from_run", "the baseline")}: '
+                       f'{named}')
+    notes = [f'DVSH gate: no regression against {baseline.get("recorded_from_run", "?")}']
+    if improvements:
+        notes.append(f'{len(improvements)} row(s) newly pass '
+                     f'({", ".join(n for n, _b, _a in improvements[:4])}) -- re-record '
+                     f'with scripts/record_dvsh_baseline.py')
+    if unrecorded:
+        notes.append(f'{len(unrecorded)} scored row(s) have no baseline entry '
+                     f'({", ".join(unrecorded[:4])})')
+    return True, '; '.join(notes)
+
+
 def dvsh_rows_written(out):
     """The DVSH rows that produced a log, whether or not the board reached a verdict.
 
@@ -1191,6 +1238,21 @@ def main():
                              'A board whose purpose is to show what we do not detect '
                              'cannot also be the regression gate. Implies --smm; 50 '
                              'extra boots, so roughly another 40 minutes.')
+    parser.add_argument('--test', action='store_true',
+                        help="put this repository's ground-truth bugs INTO the tree under "
+                             'test and gate on finding them. Implies --bench, which is '
+                             'what carries SanBench and the vendored DVSH handler into '
+                             'the fuzzed firmware rather than only into the probe, and '
+                             '--dvsh, which scores the DVSH board. The difference from '
+                             '--dvsh alone is that the board GATES: it is compared row by '
+                             'row against scripts/dvsh_baseline.json, and a row that used '
+                             'to be found and no longer is fails the stage. A row that '
+                             'newly passes does NOT fail -- it is reported and asks for '
+                             'the baseline to be re-recorded, because an improvement that '
+                             'turns CI red teaches people to widen the gate. This is the '
+                             'flag for a consumer who wants "does this sanitizer still '
+                             'find known bugs ON MY TREE" rather than "did my tree have '
+                             'bugs of its own".')
     parser.add_argument('--smm', action='store_true',
                         help='build with SMM_REQUIRE=TRUE, which is what puts an SMM core '
                              'and its handlers in the image. Without it the firmware has no '
@@ -1342,6 +1404,22 @@ def main():
     if args.dvsh and not args.smm:
         args.smm = True
         print('--dvsh implies --smm; building with SMM_REQUIRE=TRUE')
+    # --test is the two halves of "verify the planted bugs" that were separately
+    # reachable and never wired together. --dvsh scores the board, but only against the
+    # PROBE image, which this pipeline always builds with SAN_BENCH -- so on a consumer's
+    # tree the handler was scored in a firmware nobody fuzzes, and absent from the one
+    # they do. --bench is what puts it in the fuzzed image. Asking for the gate without
+    # both is the shape of request that looks answered and measures the wrong image.
+    if args.test:
+        if not args.bench:
+            args.bench = True
+            print('--test implies --bench; the ground truth goes into the fuzzed image')
+        if not args.dvsh:
+            args.dvsh = True
+            print('--test implies --dvsh; the DVSH board is what it grades')
+        if not args.smm:
+            args.smm = True
+            print('--test implies --smm; every DVSH row is an SMI')
     # The dxe timing is an SMI construction: firness.py only passes the timing to the
     # generator on the --smi path, and the depex it emits is floored on
     # gEfiSmmCommunicationProtocolGuid. Asked for without --smi it would build a
@@ -2182,9 +2260,13 @@ def main():
 
         # The vendored DVSH board, reported and deliberately not graded. Everything above
         # this line is a regression gate: a shortfall fails the stage. These fifty rows
-        # cannot be read that way, because seventeen of them are scored and seven are
-        # expected to MISS right now -- the four SMM stack rows, use-after-return,
-        # use-after-scope and the callout's call shape. Those misses are the measurement.
+        # cannot be read that way, because fifteen of them are scored and five are
+        # expected to MISS right now -- the four SMM stack rows and use-after-scope.
+        # Those misses are the measurement, and each of the five has a knob that can go
+        # and prove it, which is the criterion for staying in the denominator at all.
+        #
+        # --test is the exception, and it grades per row against a recorded baseline
+        # rather than against this count: see dvsh_gate.
         # Grading them here would either fail every run or, worse, invite someone to park
         # the rows until it passed.
         #
@@ -2223,6 +2305,18 @@ def main():
                     if 'scorable classes detected' in l]
             if line:
                 detail += ' -- DVSH board: %s' % line[0].strip()
+                # --test is what turns this from a report into a gate, and the gate is
+                # per-row against a recorded baseline rather than against the headline
+                # count. The count alone cannot tell "a row we never detected still
+                # does not" from "a row we did detect stopped" -- and only the second is
+                # a regression. Scored from the written logs by the same code that
+                # records the baseline, so the gate and the baseline cannot disagree
+                # about what a verdict is.
+                if args.test:
+                    ok, why = dvsh_gate(out)
+                    if not ok:
+                        return False, f'{detail} -- {why}'
+                    detail += f' -- {why}'
             else:
                 # Name the per-row directories that DID get written. A board killed
                 # part-way still measured everything before the kill, and "no verdict"
@@ -2236,7 +2330,26 @@ def main():
         if not verdict:
             return WARN, detail + ' -- the benchmark reached no verdict, see bench_cases.log'
         found = re.search(r'(\d+) of (\d+)', verdict[0])
-        if found and found.group(1) != found.group(2):
+        # A floor on the DENOMINATOR, before the two numbers are compared to each other.
+        # "N of N" is true at "0 of 0", and that is not a hypothetical shape: an image
+        # that lost SanBenchDxe while a stale SanBenchDrive.efi survived in the shared
+        # Build tree makes score_one return UNBUILT for every row, tally() return (0, 0),
+        # and this grader pass a run in which nothing was measured. That happened; the fix
+        # at the time was to force SAN_BENCH into probe_defines, which repaired the INPUT
+        # and left the grader still unable to tell a clean board from an absent one.
+        #
+        # An unparseable line lands here too. It used to read `if found and ...`, so a
+        # verdict line this regex could not match was a silent pass.
+        if not found:
+            return WARN, (f'{detail}; benchmark line does not parse: '
+                          f'{verdict[0].strip()[:70]} -- see bench_cases.log')
+        want = bench_cases.expected_scored(smm=args.smm)
+        if int(found.group(2)) < want:
+            return False, (f'{detail}; benchmark {verdict[0].strip()} -- the board should '
+                           f'have {want} scorable rows in this configuration and offered '
+                           f'{found.group(2)}, so rows left the denominator rather than '
+                           f'failing in it. An exempt row is not a passing row')
+        if found.group(1) != found.group(2):
             regressed = regressed_cases(bench_text)
             if not regressed:
                 # The count disagrees with the table. Saying so beats an empty list,

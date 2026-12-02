@@ -86,6 +86,17 @@ inputs:
                   miss and those misses are the measurement. Implies smm; adds 50 boots'
     required: false
     default: 'false'
+  test:
+    description: "Put FuzzUEr's own ground-truth bugs into the tree being fuzzed and gate
+                  on finding them. Implies bench (which is what carries them into the
+                  fuzzed image rather than only the probe), dvsh and smm. Unlike dvsh
+                  this FAILS the run when a bug that used to be found stops being found,
+                  graded row by row against a recorded baseline -- a newly-found bug does
+                  not fail, it asks for the baseline to be re-recorded. Answers \"does
+                  this sanitizer still find known bugs on MY tree\", which is a different
+                  question from \"does my tree have bugs\". Adds 50 boots"
+    required: false
+    default: 'false'
   standalone-mm:
     description: 'With smm, use the StandaloneMM model rather than PiSmmCore. Inert on a
                   tree whose DSC has no StandaloneMM components'
@@ -425,6 +436,7 @@ runs:
         IN_TRIAGE_ONLY: ${{ inputs.triage-only }}
         IN_SMM: ${{ inputs.smm }}
         IN_DVSH: ${{ inputs.dvsh }}
+        IN_TEST: ${{ inputs.test }}
         IN_SMI: ${{ inputs.smi }}
         IN_STANDALONE_MM: ${{ inputs.standalone-mm }}
         IN_PORT_FROM: ${{ inputs.port-from }}
@@ -574,6 +586,7 @@ runs:
         [ "${IN_TRIAGE_ONLY:-}" = 'true' ] && set -- "$@" --triage-only
         [ "${IN_SMM:-}" = 'true' ]     && set -- "$@" --smm
         [ "${IN_DVSH:-}" = 'true' ]    && set -- "$@" --dvsh
+        [ "${IN_TEST:-}" = 'true' ]    && set -- "$@" --test
         [ "${IN_SMI:-}" = 'true' ]     && set -- "$@" --smi
         [ "${IN_STANDALONE_MM:-}" = 'true' ] && set -- "$@" --standalone-mm
         [ "${IN_BENCH:-}" = 'true' ]   && set -- "$@" --bench

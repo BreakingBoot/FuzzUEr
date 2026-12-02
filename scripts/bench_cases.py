@@ -119,13 +119,20 @@ BANNER = 'our UBSan reporters print through "ASAN MEMORY ACCESS check fail", the
 # in CASES: SanBenchSmm shares our blind spots by construction, and two of its rows
 # currently report from the SAME ip.
 #
-# Sixteen rows are scored and they are the ones our own benchmark cannot state at all:
+# Fifteen rows are scored and they are the ones our own benchmark cannot state at all:
 # the heap, stack and global grids crossed with read, write and over, under -- one byte
 # past a 16-byte object, which is the only magnitude a sanitizer and nothing else can
-# see. Every scored row but one is attributed to DvshSmm's own published image range, a
-# stricter rule than CASES applies to itself, where only three of six SMM rows are.
+# see. Attribution is REQUIRED of every scored row but the double free, which is a
+# stricter rule than CASES applies to itself -- but required is not the same as achieved,
+# and the measured board is the honest number: of the ten rows that pass, seven carry an
+# ip inside DvshSmm's published image and three do not. The two heap underflow rows take
+# expect='asan', and score_one short-circuits that to PASS on the bare
+# "__asan_load0x01 is called" line before it ever looks for an ip; the double free is
+# reported by the allocator and has no ip to carry. An earlier version of this paragraph
+# said "every scored row but one is attributed", which was the rule read back as if it
+# were the result.
 #
-# The other thirty-four carry a reason instead of a verdict, and each reason is a
+# The other thirty-five carry a reason instead of a verdict, and each reason is a
 # statement about this runtime rather than about DVSH. None of them is "we did not get
 # to it": a parked row that cannot say what is missing should be scored MISS instead.
 DVSH_CASES = [
@@ -161,13 +168,6 @@ DVSH_CASES = [
     # in PiSmmCore/Pool.c, where the quarantine signature is read, so the report is the
     # SMM core's own and carries no ip. Same exception smm-double-free takes in CASES.
     ('dvsh-double-free',     'double-free',         None),
-    # Expected to MISS, and the mechanism is known rather than suspected:
-    # __asan_option_detect_stack_use_after_return is a hard 0 in AsanLib/Asan.c and the
-    # fake-stack allocator behind it (__asan_stack_malloc_N -> OnMalloc) returns 0, so
-    # clang's emitted check never takes the fake-stack arm. The class cannot be detected
-    # without a real fake stack; a no-return hook is not the missing piece, which is
-    # worth having measured rather than argued.
-    ('dvsh-use-after-return', 'use-after-return',   None),
     # Expected to MISS with ASAN_USE_AFTER_SCOPE at its FALSE default.
     ('dvsh-use-after-scope',  'use-after-scope',    None),
     # --- parked, with the reason ------------------------------------------------------
@@ -205,6 +205,21 @@ DVSH_CASES = [
     ('dvsh-uninitialized-read', None,
      'no uninitialised-memory detector exists in this runtime -- a different sanitizer, '
      'not an ASan gap'),
+    # Parked for the same reason dvsh-smm-callout is, and it was SCORED until that rule
+    # was written down. The criterion is whether any build configuration here could make
+    # the row pass: the four stack rows stay SCORED because DVSH_SMM_STACK can go and
+    # prove them, and this one cannot, because the mechanism is in C and not in a flag.
+    # __asan_option_detect_stack_use_after_return is a hard 0 initialiser in
+    # AsanLib/Asan.c, and the fake-stack allocator behind it (__asan_stack_malloc_N ->
+    # OnMalloc) returns 0, so clang's emitted check never takes the fake-stack arm.
+    # Leaving it scored made "N of 16" read as a six-row shortfall when only five of
+    # those six are provable on this tree, which is the kind of denominator this file
+    # exists to refuse. A no-return hook is NOT the missing piece -- that was measured
+    # and reverted; a real fake stack is.
+    ('dvsh-use-after-return', None,
+     'no fake stack exists in this runtime: __asan_option_detect_stack_use_after_return '
+     'is a hard 0 and __asan_stack_malloc_N returns 0, so clang never takes the '
+     'fake-stack arm -- a source change, not a build flag'),
     ('dvsh-stack-canary-smash', None,
      'every module in this build carries -fno-stack-protector, so there is no canary'),
     ('dvsh-heap-oob-read-overflow-huge', None, HUGE),
@@ -363,6 +378,41 @@ def is_narration(line):
 SCORED = ('PASS', 'MISS', 'WRONG', 'NOT RUN', 'FOREIGN', 'NO MAP',
           'FAIL', 'NO BOOT', 'ERROR')
 EXEMPT = ('N/A', 'UNBUILT', 'NO SMM')
+
+
+# Rows that leave the denominator in EVERY configuration, and the one that leaves it
+# unless the image was built for it. Named here rather than inside expected_scored so the
+# two places that care -- the floor below and asan_scope_check's tally comparison -- are
+# reading one list.
+ALWAYS_EXEMPT = ('boot-service-after-exit',)   # needs the runtime phase
+BUILD_GATED_EXEMPT = ('stale-interface',)      # needs -D ASAN_STALE_INTERFACE
+
+
+def expected_scored(smm=False, stale_interface=False):
+    """How many rows OUGHT to be scorable in a given configuration.
+
+    The floor the pipeline grades against, and it exists because "N of N" is true at
+    "0 of 0". That is not hypothetical: a probe image that lost SanBenchDxe while a
+    stale SanBenchDrive.efi survived in the shared Build tree makes score_one return
+    UNBUILT for every row, tally() return (0, 0), and the grader pass a run in which
+    nothing was measured at all. The input was fixed by forcing SAN_BENCH into
+    probe_defines; this is the grader being fixed too, because the next way to lose the
+    board will not be the last one.
+
+    Derived from CASES rather than written down as 12 and 18. A literal is one row away
+    from being wrong, and detection_classes_check asserts this agrees with what tally()
+    makes of a synthetic all-detected board, so the two cannot drift apart quietly.
+    """
+    total = 0
+    for case, _expect, _unreachable in CASES:
+        if case in ALWAYS_EXEMPT:
+            continue
+        if case in BUILD_GATED_EXEMPT and not stale_interface:
+            continue
+        if case.startswith('smm-') and not smm:
+            continue
+        total += 1
+    return total
 
 
 def graded_line(detected, scored):
@@ -681,7 +731,7 @@ def main():
                              'an image built with -D ASAN_STALE_INTERFACE; the class is '
                              'off by default because it reports correct firmware')
     parser.add_argument('--dvsh', action=argparse.BooleanOptionalAction, default=False,
-                        help='also score the vendored DVSH board: 50 more boots, 17 of '
+                        help='also score the vendored DVSH board: 50 more boots, 15 of '
                              'them scored. Needs the same -D SMM_REQUIRE -D SAN_BENCH '
                              'image as --smm, and --smm as well. Off by default because '
                              'it roughly quadruples the run and the default board should '

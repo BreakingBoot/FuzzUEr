@@ -519,17 +519,30 @@ def main():
           re.search(r"DVSH_OWN_CODE_EXEMPT = \{'dvsh-double-free'\}", bench) is not None,
           'an unattributed row credits the class to whichever image happened to report')
     # Exactly, not at least. The header above DVSH_CASES states the split in words
-    # ("Sixteen rows are scored ... the other thirty-four"), and a >= bound let the prose
-    # say fifteen and thirty-five while the board said seventeen and thirty-three.
+    # ("Fifteen rows are scored ... the other thirty-five"), and a >= bound let the prose
+    # disagree with the board for as long as nobody re-read it.
     # Nobody reads a row tuple to find out how big the board is; they read that sentence,
     # and then quote it. Pinning the number is what keeps the two from drifting again.
-    check('sixteen rows are scored, as the header says', len(scored) == 16,
+    check('fifteen rows are scored, as the header says', len(scored) == 15,
           'a board of nothing but parked rows is not a measurement, and a header that '
           'disagrees with the board is the number that gets quoted')
     words = re.search(r'# (\w+) rows are scored', bench)
     check('and the header says it in words too',
-          words is not None and words.group(1) == 'Sixteen',
+          words is not None and words.group(1) == 'Fifteen',
           'the prose is the version that leaves this file')
+    # The --dvsh help string is a THIRD copy of the same number, and it is the one a
+    # user reads. It said 17 while the header said 16 and the board said 16, because the
+    # assertion above pinned the header and nothing pinned this. Pin every copy or the
+    # unpinned one becomes the wrong one.
+    helped = re.search(r'50 more boots, (\d+) of ', bench)
+    check('the --dvsh help string agrees with the board',
+          helped is not None and int(helped.group(1)) == len(scored),
+          'the help text is what a user reads and it drifted once already')
+    pipeline_src = read('scripts/fuzz_edk2.py')
+    prose = re.search(r'because (\w+) of them are scored and (\w+) are\n', pipeline_src)
+    check('and so does the pipeline comment that explains why it cannot gate',
+          prose is not None and prose.group(1) == 'fifteen' and prose.group(2) == 'five',
+          'that comment is the argument for the board being report-only')
 
     # The handler must not link the asserting pool wrapper. Its SMM FreePool ends in
     # ASSERT_EFI_ERROR, DVSH frees twice on purpose, and a CpuDeadLoop inside an SMI
@@ -600,6 +613,109 @@ def main():
     check('and a truncated board still says how many rows it measured',
           dvsh_block is not None and 'dvsh_rows_written' in dvsh_block.group(0),
           '"reached no verdict" reads as "nothing ran"; the first run measured 42 of 50')
+
+    print('\n--test puts the ground truth in the fuzzed image and gates on finding it')
+    board = dvsh_board()
+    scored_names = {row[0] for row in board if row[2] is None}
+
+    # The floor, which is the fix for "N of N is true at 0 of 0". Derived from CASES
+    # rather than written down, and asserted here against what tally() makes of a board
+    # where everything detected -- so the two cannot drift apart quietly, which is the
+    # whole reason expected_scored is computed instead of being the literals 12 and 18.
+    import bench_cases as bench
+    def all_detected(verdict_for_smm):
+        return {case: {'verdict': 'PASS' if not case.startswith('smm-')
+                       else verdict_for_smm,
+                       'reports': []}
+                for case, _e, _u in bench.CASES
+                if case not in bench.ALWAYS_EXEMPT
+                and case not in bench.BUILD_GATED_EXEMPT} | {
+            case: {'verdict': 'N/A', 'reports': []}
+            for case, _e, _u in bench.CASES
+            if case in bench.ALWAYS_EXEMPT or case in bench.BUILD_GATED_EXEMPT}
+    for smm, label in ((False, 'a DXE-only board'), (True, 'an SMM board')):
+        _d, scored_by_tally, _x = bench.tally(
+            all_detected('PASS' if smm else 'NO SMM'), bench.CASES)
+        want = bench.expected_scored(smm=smm)
+        check(f'{label}: expected_scored agrees with tally ({want})',
+              want == scored_by_tally, f'{want} vs {scored_by_tally}')
+
+    check('the grader refuses a denominator below that floor',
+          'expected_scored(smm=args.smm)' in pipeline_src
+          and 'rows left the denominator rather than' in pipeline_src,
+          '"N of N" passes at "0 of 0", which is how a board that never built scored green')
+    check('and an unparseable verdict line is a WARN, not a pass',
+          'if not found:' in pipeline_src
+          and 'does not parse' in pipeline_src,
+          'it read "if found and ..." so a line the regex missed was a silent pass')
+
+    # --test is only honest if it reaches the FUZZED image. --dvsh alone scores the probe
+    # build, which this pipeline always gives SAN_BENCH -- so on a consumer's tree the
+    # handler was graded in a firmware nobody fuzzes.
+    for implied, why in (('args.bench = True', 'the ground truth must be in the fuzzed image'),
+                         ('args.dvsh = True', 'the DVSH board is what it grades'),
+                         ('args.smm = True', 'every DVSH row is an SMI')):
+        check(f'--test implies {implied.split()[0].split(".")[1]}',
+              re.search(r'if args\.test:(?:(?!\n    [a-z#]).)*?'
+                        + re.escape(implied), pipeline_src, re.S) is not None, why)
+
+    baseline_path = 'scripts/dvsh_baseline.json'
+    check('a recorded baseline exists', os.path.isfile(baseline_path),
+          'the gate grades against it; without one --test can only report')
+    if os.path.isfile(baseline_path):
+        import json
+        base = json.loads(read(baseline_path))
+        check('it names the run it was recorded from',
+              bool(base.get('recorded_from_run')),
+              'a baseline nobody can trace to a run is a wish')
+        missing = sorted(scored_names - set(base.get('rows', {})))
+        check('and it has an entry for every scored row', not missing,
+              f'no expectation for {missing[:4]}')
+        check('its own count agrees with the board',
+              base.get('scored') == len(scored_names),
+              f'{base.get("scored")} vs {len(scored_names)}')
+        # The baseline is generated, so it must be reproducible from the board. A
+        # hand-edited one is the failure this whole mechanism is supposed to prevent.
+        recorded_pass = {n for n, v in base.get('rows', {}).items() if v == 'PASS'}
+        check('and every row it records as PASS is one the board scores or parks',
+              recorded_pass <= {row[0] for row in board},
+              'a baseline row that is not on the board cannot be graded')
+
+    gate = re.search(r'def dvsh_gate\(out\):.*?\n(?=def )', pipeline_src, re.S)
+    check('the gate fails on a regression and nothing else',
+          gate is not None and gate.group(0).count('return False') == 1
+          and 'stopped being detected' in gate.group(0),
+          'an improvement that turns CI red teaches people to widen the gate')
+    check('and it cannot fail the stage by failing itself',
+          gate is not None and 'except Exception as exc' in gate.group(0)
+          and 'DVSH gate skipped' in gate.group(0),
+          'a grader that cannot read its inputs has not found a regression')
+    # The invariant, not the keyword. The check above passed while a missing log
+    # directory still killed the pipeline: score() called sys.exit, SystemExit derives
+    # from BaseException, and `except Exception` does not catch it -- so the text was
+    # there and the protection was not. Assert that the functions the gate calls have no
+    # way to exit the process, which is the thing that was actually wrong.
+    recorder_src = read('scripts/record_dvsh_baseline.py')
+    import ast as _ast
+    tree = _ast.parse(recorder_src)
+    offenders = []
+    for node in tree.body:
+        if not isinstance(node, _ast.FunctionDef) or node.name not in ('score', 'compare'):
+            continue
+        for inner in _ast.walk(node):
+            if (isinstance(inner, _ast.Call)
+                    and isinstance(inner.func, _ast.Attribute)
+                    and inner.func.attr == 'exit'):
+                offenders.append(f'{node.name}:{inner.lineno}')
+    check('the library functions the gate calls never exit the process', not offenders,
+          f'sys.exit in {offenders} walks through "except Exception" as SystemExit')
+    check('and the no-board case is a normal exception the gate can catch',
+          'class NoBoard(Exception)' in recorder_src
+          and 'raise NoBoard(' in recorder_src,
+          'the ordinary case -- a run with no DVSH board -- must not be fatal')
+    check('an unrecorded scored row is reported rather than passed on silence',
+          gate is not None and 'have no baseline entry' in gate.group(0),
+          'adding a row must not buy a green gate')
 
     print('\nthe two AsanLib copies agree, so the port ships what was tested')
     check('Asan.c is byte-identical across fork and submodule',
