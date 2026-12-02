@@ -25,7 +25,10 @@ permissions:
 jobs:
   smoke:
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 90
+    # ci-test-r4 only. `test` implies bench + dvsh + smm, which is the heaviest config
+    # this action has: a SAN_BENCH image, the 20-row gating board and the 50-row DVSH
+    # board, so 70 boots on top of the build.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +38,14 @@ jobs:
       # The tree under test is this repository's own edk2 fork, which is already here as a
       # submodule. A caller would point `source` at their checkout; the action cannot tell
       # the difference, which is the point.
+      # A `with:` value reaches the action verbatim, so a literal "$HOME/..." becomes a
+      # directory of that name in the workspace -- and the campaign containers run as
+      # root, which then makes every later actions/checkout fail for every branch. Learnt
+      # the hard way on 2026-12-01; compute it in a shell like the other workflows do.
+      - id: where
+        shell: bash
+        run: echo "out=$HOME/fuzzuer-test/$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
       - id: fuzz
         uses: ./
         with:
@@ -45,6 +56,12 @@ jobs:
           # belongs to another repository. Filing findings at that repository because
           # FuzzUEr's CI ran is not something a smoke test should do.
           open-issues: false
+          # ci-test-r4 only, never main. This is the verification run for `test`: it is
+          # the only configuration in which the DVSH board GATES, graded row by row
+          # against scripts/dvsh_baseline.json, and the only one that exercises the new
+          # denominator floor on the SMM path (18 scorable rows, not 12).
+          test: true
+          out: ${{ steps.where.outputs.out }}
 
       - name: The action reported what it should
         shell: bash
@@ -116,6 +133,7 @@ jobs:
             ${{ steps.fuzz.outputs.results }}/bugs.json
             ${{ steps.fuzz.outputs.results }}/presence.csv
             ${{ steps.fuzz.outputs.results }}/bench_cases.log
+            ${{ steps.fuzz.outputs.results }}/bench_dvsh.log
             ${{ steps.fuzz.outputs.results }}/*.log
             ${{ steps.fuzz.outputs.results }}/campaigns/*/crashes.csv
             ${{ steps.fuzz.outputs.results }}/campaigns/*/log.json
